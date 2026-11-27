@@ -725,7 +725,8 @@ do_interrupt:
 					}
 					break;		
 				default:
-					E_Exit("INT:Gate Selector points to illegal descriptor with type %" sBitfs(x),cs_desc.Type());
+					CPU_Exception(EXCEPTION_GP,(gate_sel & 0xfffc)+((type&CPU_INT_SOFTWARE)?0:1));
+					return;
 				}
 
 				Segs.val[cs]=(gate_sel&0xfffc) | cpu.cpl;
@@ -755,7 +756,8 @@ do_interrupt:
 			}
 			return;
 		default:
-			E_Exit("Illegal descriptor type %" sBitfs(X) " for int %" sBitfs(X),gate.Type(),num);
+			CPU_Exception(EXCEPTION_GP,num*8+2+((type&CPU_INT_SOFTWARE)?0:1));
+			return;
 		}
 	}
 	assert(1);
@@ -902,7 +904,8 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 				EXCEPTION_GP,n_cs_sel & 0xfffc)
 			break;
 		default:
-			E_Exit("IRET:Illegal descriptor type %" sBitfs(X), n_cs_desc.Type());
+			CPU_Exception(EXCEPTION_GP,n_cs_sel & 0xfffc);
+			return;
 		}
 		CPU_CHECK_COND(!n_cs_desc.saved.seg.p,
 			"IRET with nonpresent code segment",
@@ -1059,7 +1062,8 @@ CODE_jmp:
 			CPU_SwitchTask(selector,TSwitch_JMP,oldeip);
 			break;
 		default:
-			E_Exit("JMP Illegal descriptor type %" sBitfs(X),desc.Type());
+			CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
+			return;
 		}
 	}
 	assert(1);
@@ -1295,7 +1299,8 @@ call_code:
 			CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
 			return;
 		default:
-			E_Exit("CALL:Descriptor type %" sBitfs(x) " unsupported",call.Type());
+			CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
+			return;
 		}
 	}
 	assert(1);
@@ -1353,7 +1358,8 @@ void CPU_RET(bool use32,Bitu bytes,Bitu oldeip) {
 					EXCEPTION_GP,selector & 0xfffc)
 				break;
 			default:
-				E_Exit("RET from illegal descriptor type %" sBitfs(X),desc.Type());
+				CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
+				return;
 			}
 RET_same_level:
 			if (!desc.saved.seg.p) {
@@ -1398,7 +1404,8 @@ RET_same_level:
 					EXCEPTION_GP,selector & 0xfffc)
 				break;
 			default:
-				E_Exit("RET from illegal descriptor type %" sBitfs(X),desc.Type());		// or #GP(selector)
+				CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
+				return;
 			}
 
 			CPU_CHECK_COND(!desc.saved.seg.p,
