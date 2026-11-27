@@ -89,4 +89,7 @@ void swapInDisks(void);
 void swapInNextDisk(void);
 bool getSwapRequest(void);
 
+void BIOS_SaveBootState(Bit8u drive_index);
+bool DOSBOX_WarmReboot(void);
+
 #endif

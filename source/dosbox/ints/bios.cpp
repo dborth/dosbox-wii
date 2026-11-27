@@ -21,6 +21,7 @@
 #include "dosbox.h"
 #include "mem.h"
 #include "bios.h"
+#include "bios_disk.h"
 #include "regs.h"
 #include "cpu.h"
 #include "callback.h"
@@ -1281,6 +1282,10 @@ static Bitu Default_IRQ_Handler(void) {
 }
 
 static Bitu Reboot_Handler(void) {
+	if (DOSBOX_WarmReboot()) {
+		LOG_MSG("Restarting the booted system");
+		return CBRET_NONE;
+	}
 	// switch to text mode, notify user (let's hope INT10 still works)
 	const char* const text = "\n\n   Reboot requested, quitting now.";
 	reg_ax = 0;

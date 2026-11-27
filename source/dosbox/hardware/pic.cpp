@@ -308,6 +308,29 @@ void PIC_ActivateIRQ(Bitu irq) {
 	}
 }
 
+void PIC_ResetIRQState(void) {
+	for (int p=0;p<2;p++) {
+		pics[p].irr=0;
+		pics[p].isr=0;pics[p].isrr=0xff;
+		pics[p].imr=0xff;pics[p].imrr=0;
+		pics[p].active_irq=8;
+		pics[p].vector_base=(p==0)?0x08:0x70;
+		pics[p].icw_index=0;pics[p].icw_words=0;
+		pics[p].special=false;pics[p].auto_eoi=false;
+		pics[p].rotate_on_auto_eoi=false;pics[p].single=false;
+		pics[p].request_issr=false;
+	}
+	PIC_IRQCheck=0;
+}
+
+Bit8u PIC_GetIMR(Bitu pic) {
+	return pics[pic&1].imr;
+}
+
+void PIC_SetIMR(Bitu pic,Bit8u val) {
+	pics[pic&1].set_imr(val);
+}
+
 void PIC_DeActivateIRQ(Bitu irq) {
 	Bitu t = irq>7 ? (irq - 8): irq;
 	PIC_Controller * pic=&pics[irq>7 ? 1 : 0];

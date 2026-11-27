@@ -931,6 +931,8 @@ public:
 			real_writed(0,0x01*4,0xf000ff53);
 			real_writed(0,0x03*4,0xf000ff53);
 
+			BIOS_SaveBootState(drive-'A');
+
 			SegSet16(cs, 0);
 			reg_ip = 0x7c00;
 			SegSet16(ds, 0);

@@ -27,6 +27,9 @@
 #include "../dos/drives.h"
 #include "mapper.h"
 #include "ide.h"
+#include "cpu.h"
+#include "pic.h"
+#include "int10.h"
 
 
 
@@ -791,4 +794,62 @@ void BIOS_SetupDisks(void) {
 	swapping_requested = false;
 	last_status = 0;
 	last_drive = 0;
+}
+
+static Bit8u booted_drive=0xff;
+static Bit8u boot_low_memory[0x500];
+static Bit8u boot_imr[2];
+
+void BIOS_SaveBootState(Bit8u drive_index) {
+	booted_drive=drive_index;
+	for (Bitu i=0;i<sizeof(boot_low_memory);i++) boot_low_memory[i]=phys_readb(i);
+	boot_imr[0]=PIC_GetIMR(0);
+	boot_imr[1]=PIC_GetIMR(1);
+}
+
+static void WarmRebootReset(Bitu /*val*/) {
+	imageDisk * dsk=imageDiskList[booted_drive];
+	if (!dsk || !dsk->active) return;
+	Bit8u bootarea[512];
+	if (dsk->Read_Sector(0,0,1,bootarea)!=0) return;
+
+	CPU_LTR(0);
+	CPU_LLDT(0);
+	CPU_LGDT(0xffff,0);
+	CPU_LIDT(0x3ff,0);
+	CPU_SET_CRX(0,0);
+	CPU_SET_CRX(4,0);
+	PIC_ResetIRQState();
+	PIC_SetIMR(0,boot_imr[0]);
+	PIC_SetIMR(1,boot_imr[1]);
+	cpu.cpl=0;
+	cpu.code.big=false;
+	cpu.stack.big=false;
+	cpu.stack.mask=0xffff;
+	cpu.stack.notmask=0xffff0000;
+	CPU_SetFlags(FLAG_IF,FMASK_ALL);
+	for (Bitu i=0;i<sizeof(boot_low_memory);i++) phys_writeb(i,boot_low_memory[i]);
+	for (Bitu i=0;i<512;i++) real_writeb(0,0x7c00+i,bootarea[i]);
+
+	SegSet16(cs,0);
+	reg_eip=0x7c00;
+	SegSet16(ds,0);
+	SegSet16(es,0);
+	SegSet16(ss,0x7000);
+	reg_esp=0x100;
+	reg_esi=0;
+	reg_ecx=1;
+	reg_ebp=0;
+	reg_eax=0;
+	reg_ebx=0x7c00;
+	reg_edx=(booted_drive>=2)?(0x80+booted_drive-2):booted_drive;
+
+	INT10_SetVideoMode(0x3);
+}
+
+bool DOSBOX_WarmReboot(void) {
+	if (booted_drive>=MAX_DISK_IMAGES) return false;
+	if (!imageDiskList[booted_drive] || !imageDiskList[booted_drive]->active) return false;
+	PIC_AddEvent(WarmRebootReset,0.001f,0);
+	return true;
 }

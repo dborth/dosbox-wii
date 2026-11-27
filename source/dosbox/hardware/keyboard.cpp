@@ -20,6 +20,7 @@
 #include <string.h>
 #include "dosbox.h"
 #include "keyboard.h"
+#include "bios_disk.h"
 #include "inout.h"
 #include "pic.h"
 #include "mem.h"
@@ -214,6 +215,9 @@ static void write_p64(Bitu port,Bitu val,Bitu iolen) {
 		break;
 	case 0xd1:		/* Write to outport */
 		keyb.command=CMD_SETOUTPORT;
+		break;
+	case 0xfe:
+		if (!DOSBOX_WarmReboot()) LOG(LOG_KEYBOARD,LOG_ERROR)("Reset request with no booted system");
 		break;
 	default:
 		LOG(LOG_KEYBOARD,LOG_ERROR)("Port 64 write with val %d",val);
