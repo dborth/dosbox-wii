@@ -25,6 +25,7 @@ class WutEmulatorVideo : public EmulatorVideoDriver
 		void resetVideo() override;
 		void stopVideo() override;
 		void presentFrame(const uint16_t* pixels, int width, int height, int pitch) override;
+		void presentChangedFrame(const uint16_t* pixels, int width, int height, int pitch, const uint8_t* changedLines) override;
 		bool isReadyToPresent() const override;
 		void setPixelAspect(float scaleX, float scaleY) override;
 		EmulatorVideoCapabilities getCapabilities() const override;
@@ -50,7 +51,7 @@ class WutEmulatorVideo : public EmulatorVideoDriver
 		void rebuildTexture(int width, int height);
 		void destroyTexture();
 		//! Converts the RGB565 frame into the live linear GX2 texture
-		void uploadFrame(const uint16_t* pixels, int width, int height, int pitch);
+		void uploadFrame(const uint16_t* pixels, int width, int height, int pitch, const uint8_t* changedLines);
 		void drawQuad();
 		//! Draws the overlay into the GamePad's context
 		void drawOverlay();

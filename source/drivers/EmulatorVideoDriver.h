@@ -50,6 +50,12 @@ class EmulatorVideoDriver
 		//! \param pitch    bytes between the start of consecutive rows
 		virtual void presentFrame(const uint16_t* pixels, int width, int height, int pitch) = 0;
 
+		virtual void presentChangedFrame(const uint16_t* pixels, int width, int height, int pitch, const uint8_t* changedLines)
+		{
+			(void)changedLines;
+			presentFrame(pixels, width, height, pitch);
+		}
+
 		//! False while presentFrame() would have to wait for the display (the last
 		//! frame has not been shown yet). A caller that must not stall, such as the
 		//! emulation thread, which also mixes the audio, checks this, skips the

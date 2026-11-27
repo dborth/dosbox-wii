@@ -261,7 +261,7 @@ void WutEmulatorVideo::rebuildTexture(int width, int height)
  * uint16_t) into the RGBA8 texture, a row at a time. `pitch` is bytes
  * between source rows.
  ***************************************************************************/
-void WutEmulatorVideo::uploadFrame(const uint16_t* pixels, int width, int height, int pitch)
+void WutEmulatorVideo::uploadFrame(const uint16_t* pixels, int width, int height, int pitch, const uint8_t* changedLines)
 {
 	if (!texture || !texture->surface.image)
 		return;
@@ -269,8 +269,16 @@ void WutEmulatorVideo::uploadFrame(const uint16_t* pixels, int width, int height
 	uint8_t* dst = static_cast<uint8_t*>(texture->surface.image);
 	const uint32_t dstStride = texture->surface.pitch * 4; // bytes/row, RGBA8
 
+	int first = height, last = 0;
+
 	for (int y = 0; y < height; y++)
 	{
+		if (changedLines && !changedLines[y])
+			continue;
+		if (y < first)
+			first = y;
+		last = y + 1;
+
 		const uint16_t* srcRow = reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(pixels) + (size_t)y * pitch);
 		uint8_t* out = dst + (size_t)y * dstStride;
 
@@ -285,7 +293,8 @@ void WutEmulatorVideo::uploadFrame(const uint16_t* pixels, int width, int height
 		}
 	}
 
-	GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, texture->surface.image, texture->surface.imageSize);
+	if (last > first)
+		GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, dst + (size_t)first * dstStride, (uint32_t)(last - first) * dstStride);
 }
 
 /****************************************************************************
@@ -433,6 +442,11 @@ bool WutEmulatorVideo::isReadyToPresent() const
  ***************************************************************************/
 void WutEmulatorVideo::presentFrame(const uint16_t* pixels, int width, int height, int pitch)
 {
+	presentChangedFrame(pixels, width, height, pitch, nullptr);
+}
+
+void WutEmulatorVideo::presentChangedFrame(const uint16_t* pixels, int width, int height, int pitch, const uint8_t* changedLines)
+{
 	if (!pixels || width <= 0 || height <= 0)
 		return;
 
@@ -447,6 +461,7 @@ void WutEmulatorVideo::presentFrame(const uint16_t* pixels, int width, int heigh
 		frameWidth = texture ? width : 0;
 		frameHeight = texture ? height : 0;
 		placementDirty = true;
+		changedLines = nullptr;
 	}
 
 	if (texture)
@@ -454,7 +469,7 @@ void WutEmulatorVideo::presentFrame(const uint16_t* pixels, int width, int heigh
 		if (placementDirty)
 			recalculatePlacement();
 
-		uploadFrame(pixels, width, height, pitch);
+		uploadFrame(pixels, width, height, pitch, changedLines);
 		drawQuad();
 	}
 
