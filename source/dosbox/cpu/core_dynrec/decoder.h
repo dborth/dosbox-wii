@@ -359,6 +359,7 @@ restart_prefix:
 		case 0x9d:	// popf
 			gen_call_function_I((void *)&CPU_POPF,decode.big_op);
 			dyn_check_exception(FC_RETOP);
+			dyn_check_irqrequest();
 			InvalidateFlags();
 			break;
 
@@ -555,6 +556,7 @@ restart_prefix:
 		case 0xfb:		//STI
 			gen_call_function_raw((void *)&CPU_STI);
 			dyn_check_exception(FC_RETOP);
+			dyn_check_irqrequest();
 			if (max_opcodes<=0) max_opcodes=1;		//Allow 1 extra opcode
 			break;
 

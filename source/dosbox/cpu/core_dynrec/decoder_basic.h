@@ -693,6 +693,17 @@ static void dyn_check_exception(HostReg reg) {
 	used_save_info_dynrec++;
 }
 
+static void dyn_check_irqrequest(void) {
+	gen_mov_word_to_reg(FC_OP1,(void*)&PIC_IRQCheck,true);
+	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(FC_OP1,true);
+	if (!decode.cycles) decode.cycles++;
+	save_info_dynrec[used_save_info_dynrec].cycles=decode.cycles;
+	save_info_dynrec[used_save_info_dynrec].eip_change=decode.code-decode.code_start;
+	if (!cpu.code.big) save_info_dynrec[used_save_info_dynrec].eip_change&=0xffff;
+	save_info_dynrec[used_save_info_dynrec].type=string_break;
+	used_save_info_dynrec++;
+}
+
 
 
 bool DRC_CALL_CONV mem_readb_checked_drc(PhysPt address) DRC_FC;
