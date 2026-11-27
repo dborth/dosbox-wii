@@ -132,4 +132,64 @@ bool BIOS_AddKeyToBuffer(Bit16u code);
 void INT10_ReloadRomFonts();
 
 
+bool ISAPNP_RegisterSysDev(const unsigned char *raw,Bitu len,bool already=false);
+
+#define ISAPNP_ID(a,b,c,d,e,f,g) \
+         (((a)&0x1F)    <<  2) | \
+         (((b)&0x1F)    >>  3) | \
+        ((((b)&0x1F)&7) << 13) | \
+         (((c)&0x1F)    <<  8) | \
+         (((d)&0x1F)    << 20) | \
+         (((e)&0x1F)    << 16) | \
+         (((f)&0x1F)    << 28) | \
+         (((g)&0x1F)    << 24)
+
+#define ISAPNP_TYPE(a,b,c) (a),(b),(c)
+#define ISAPNP_SMALL_TAG(t,l) (((t) << 3) | (l))
+
+/* WARNING: do not wrap type macro parameter in parens i.e. (type), it breaks PNP
+ *          structures and Windows 9x/ME will fail to boot! */
+#define ISAPNP_SYSDEV_HEADER(id,type,ctrl) \
+        ( (id)        & 0xFF), \
+        (((id) >>  8) & 0xFF), \
+        (((id) >> 16) & 0xFF), \
+        (((id) >> 24) & 0xFF), \
+        type, \
+        ( (ctrl)       & 0xFF), \
+        (((ctrl) >> 8) & 0xFF)
+
+#define ISAPNP_IO_RANGE(info,min,max,align,len) \
+        ISAPNP_SMALL_TAG(8,7), \
+        (info), \
+        ((min) & 0xFF), (((min) >> 8) & 0xFF), \
+        ((max) & 0xFF), (((max) >> 8) & 0xFF), \
+        (align), \
+        (len)
+
+#define ISAPNP_IRQ_SINGLE(irq,flags) \
+        ISAPNP_SMALL_TAG(4,3), \
+        ((1 << (irq)) & 0xFF), \
+        (((1 << (irq)) >> 8) & 0xFF), \
+        (flags)
+
+#define ISAPNP_IRQ(irqmask,flags) \
+        ISAPNP_SMALL_TAG(4,3), \
+        ((irqmask) & 0xFF), \
+        (((irqmask) >> 8) & 0xFF), \
+        (flags)
+
+#define ISAPNP_DMA_SINGLE(dma,flags) \
+        ISAPNP_SMALL_TAG(5,2), \
+        ((1 << (dma)) & 0xFF), \
+        (flags)
+
+#define ISAPNP_DMA(dma,flags) \
+        ISAPNP_SMALL_TAG(5,2), \
+        ((dma) & 0xFF), \
+        (flags)
+
+#define ISAPNP_END \
+        ISAPNP_SMALL_TAG(0xF,1), 0x00
+
+
 #endif

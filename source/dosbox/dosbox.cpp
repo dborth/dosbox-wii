@@ -97,6 +97,7 @@ void SID_Init(Section* sec);
 void PIC_Init(Section*);
 void TIMER_Init(Section*);
 void BIOS_Init(Section*);
+extern bool ISAPNPBIOS;
 void DEBUG_Init(Section*);
 void CMOS_Init(Section*);
 
@@ -385,6 +386,10 @@ static void DOSBOX_RealInit(Section * sec) {
 	else if (mtype == "svga_paradise") { svgaCard = SVGA_ParadisePVGA1A; }
 	else if (mtype == "vgaonly")      { svgaCard = SVGA_None; }
 	else E_Exit("DOSBOX:Unknown machine type %s",mtype.c_str());
+
+#if C_PNPBIOS
+	ISAPNPBIOS = section->Get_bool("isapnpbios");
+#endif
 }
 
 
@@ -425,6 +430,11 @@ void DOSBOX_Init(void) {
 
 	Pstring = secprop->Add_path("captures",Property::Changeable::Always,"capture");
 	Pstring->Set_help("Directory where things like wave, midi, screenshot get captured.");
+
+#if C_PNPBIOS
+	Pbool = secprop->Add_bool("isapnpbios",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Emulate the ISA Plug & Play BIOS (needed by Windows 9x).");
+#endif
 
 #if C_DEBUG
 	LOG_StartUp();

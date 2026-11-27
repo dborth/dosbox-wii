@@ -1304,12 +1304,553 @@ void BIOS_ZeroExtendedSize(bool in) {
 	if(other_memsystems < 0) other_memsystems=0;
 }
 
+#if C_PNPBIOS
+bool ISAPNPBIOS = false;
+
+static Bitu ISA_PNP_devnext = 0;
+static unsigned int ISA_PNP_WPORT_BIOS = 0;
+
+#define MAX_ISA_PNP_SYSDEVNODES		256
+
+class ISAPNP_SysDevNode {
+public:
+	ISAPNP_SysDevNode(const unsigned char *ir,size_t len,bool already_alloc=false) {
+		if (already_alloc) {
+			raw = (unsigned char*)ir;
+			raw_len = len;
+			own = false;
+		}
+		else {
+			if (len > 65535) E_Exit("ISAPNP_SysDevNode data too long");
+			raw = new unsigned char[len+1u];
+			if (ir == NULL)
+				E_Exit("ISAPNP_SysDevNode cannot allocate buffer");
+			else
+				memcpy(raw, ir, len);
+			raw_len = len;
+			raw[len] = 0;
+			own = true;
+		}
+	}
+	virtual ~ISAPNP_SysDevNode() {
+		if (own) delete[] raw;
+	}
+
+	unsigned char*		raw;
+	size_t				raw_len;
+	bool				own;
+};
+
+static ISAPNP_SysDevNode*	ISAPNP_SysDevNodes[MAX_ISA_PNP_SYSDEVNODES] = {NULL};
+static Bitu				ISAPNP_SysDevNodeLargest=0;
+static Bitu				ISAPNP_SysDevNodeCount=0;
+
+static void ISA_PNP_FreeAllSysNodeDevs() {
+	for (Bitu i=0;i < MAX_ISA_PNP_SYSDEVNODES;i++) {
+		if (ISAPNP_SysDevNodes[i] != NULL) delete ISAPNP_SysDevNodes[i];
+		ISAPNP_SysDevNodes[i] = NULL;
+	}
+
+	ISAPNP_SysDevNodeLargest=0;
+	ISAPNP_SysDevNodeCount=0;
+}
+
+static bool ISAPNP_Verify_BiosSelector(Bitu seg) {
+	if (!cpu.pmode || (reg_flags & FLAG_VM)) {
+		return (seg == 0xF000);
+	} else if (seg == 0)
+		return 0;
+	else {
+#if 1
+		/* FIXME: Always return true. But figure out how to ask DOSBox the linear->phys
+			  mapping to determine whether the segment's base address maps to 0xF0000.
+			  In the meantime disabling this check makes PnP BIOS emulation work with
+			  Windows 95 OSR2 which appears to give us a segment mapped to a virtual
+			  address rather than linearly mapped to 0xF0000 as Windows 95 original
+			  did. */
+		return true;
+#else
+		Descriptor desc;
+		cpu.gdt.GetDescriptor(seg,desc);
+
+		/* TODO: Check desc.Type() to make sure it's a writeable data segment */
+		return (desc.GetBase() == 0xF0000);
+#endif
+	}
+}
+
+static bool ISAPNP_CPU_ProtMode() {
+	if (!cpu.pmode || (reg_flags & FLAG_VM))
+		return 0;
+
+	return 1;
+}
+
+static Bitu ISAPNP_xlate_address(Bitu far_ptr) {
+	if (!cpu.pmode || (reg_flags & FLAG_VM))
+		return Real2Phys(far_ptr);
+	else {
+		Descriptor desc;
+		cpu.gdt.GetDescriptor(far_ptr >> 16,desc);
+
+		/* TODO: Check desc.Type() to make sure it's a writeable data segment */
+		return (desc.GetBase() + (far_ptr & 0xFFFF));
+	}
+}
+
+static const unsigned char ISAPNP_sysdev_Keyboard[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0x3,0x0,0x3), /* PNP0303 IBM Enhanced 101/102 key with PS/2 */
+			ISAPNP_TYPE(0x09,0x00,0x00),		/* type: input, keyboard */
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0x60,0x60,				/* min-max range I/O port */
+			0x01,0x01),				/* align=1 length=1 */
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0x64,0x64,				/* min-max range I/O port */
+			0x01,0x01),				/* align=1 length=1 */
+	ISAPNP_IRQ_SINGLE(
+			1,					/* IRQ 1 */
+			0x09),					/* HTE=1 LTL=1 */
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
+static const unsigned char ISAPNP_sysdev_Mouse[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0xF,0x0,0xE), /* PNP0F0E Microsoft compatible PS/2 */
+			ISAPNP_TYPE(0x09,0x02,0x00),		/* type: input, keyboard */
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_IRQ_SINGLE(
+			12,					/* IRQ 12 */
+			0x09),					/* HTE=1 LTL=1 */
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
+static const unsigned char ISAPNP_sysdev_DMA_Controller[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0x2,0x0,0x0), /* PNP0200 AT DMA controller */
+			ISAPNP_TYPE(0x08,0x01,0x00),		/* type: input, keyboard */
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0x00,0x00,				/* min-max range I/O port (DMA channels 0-3) */
+			0x10,0x10),				/* align=16 length=16 */
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0x81,0x81,				/* min-max range I/O port (DMA page registers) */
+			0x01,0x0F),				/* align=1 length=15 */
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0xC0,0xC0,				/* min-max range I/O port (AT DMA channels 4-7) */
+			0x20,0x20),				/* align=32 length=32 */
+	ISAPNP_DMA_SINGLE(
+			4,					/* DMA 4 */
+			0x01),					/* 8/16-bit transfers, compatible speed */
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
+static const unsigned char ISAPNP_sysdev_PIC[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0x0,0x0,0x0), /* PNP0000 Interrupt controller */
+			ISAPNP_TYPE(0x08,0x00,0x01),		/* type: ISA interrupt controller */
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0x20,0x20,				/* min-max range I/O port */
+			0x01,0x02),				/* align=1 length=2 */
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0xA0,0xA0,				/* min-max range I/O port */
+			0x01,0x02),				/* align=1 length=2 */
+	ISAPNP_IRQ_SINGLE(
+			2,					/* IRQ 2 */
+			0x09),					/* HTE=1 LTL=1 */
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
+static const unsigned char ISAPNP_sysdev_Timer[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0x1,0x0,0x0), /* PNP0100 Timer */
+			ISAPNP_TYPE(0x08,0x02,0x01),		/* type: ISA timer */
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0x40,0x40,				/* min-max range I/O port */
+			0x04,0x04),				/* align=4 length=4 */
+	ISAPNP_IRQ_SINGLE(
+			0,					/* IRQ 0 */
+			0x09),					/* HTE=1 LTL=1 */
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
+static const unsigned char ISAPNP_sysdev_RTC[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0xB,0x0,0x0), /* PNP0B00 Real-time clock */
+			ISAPNP_TYPE(0x08,0x03,0x01),		/* type: ISA real-time clock */
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0x70,0x70,				/* min-max range I/O port */
+			0x01,0x02),				/* align=1 length=2 */
+	ISAPNP_IRQ_SINGLE(
+			8,					/* IRQ 8 */
+			0x09),					/* HTE=1 LTL=1 */
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
+static const unsigned char ISAPNP_sysdev_PC_Speaker[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0x8,0x0,0x0), /* PNP0800 PC speaker */
+			ISAPNP_TYPE(0x04,0x01,0x00),		/* type: PC speaker */
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0x61,0x61,				/* min-max range I/O port */
+			0x01,0x01),				/* align=1 length=1 */
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
+static const unsigned char ISAPNP_sysdev_Numeric_Coprocessor[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0xC,0x0,0x4), /* PNP0C04 Numeric Coprocessor */
+			ISAPNP_TYPE(0x0B,0x80,0x00),		/* type: FPU */
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0xF0,0xF0,				/* min-max range I/O port */
+			0x10,0x10),				/* align=16 length=16 */
+	ISAPNP_IRQ_SINGLE(
+			13,					/* IRQ 13 */
+			0x09),					/* HTE=1 LTL=1 */
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
+static const unsigned char ISAPNP_sysdev_System_Board[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0xC,0x0,0x1), /* PNP0C01 System board */
+			ISAPNP_TYPE(0x08,0x80,0x00),		/* type: System peripheral, Other */
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0x24,0x24,				/* min-max range I/O port */
+			0x04,0x04),				/* align=4 length=4 */
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
+/* NTS: If some of my late 1990's laptops are any indication, this resource list can be used
+ *      as a hint that the motherboard supports Intel EISA/PCI controller DMA registers that
+ *      allow ISA DMA to extend to 32-bit addresses instead of being limited to 24-bit */
+static const unsigned char ISAPNP_sysdev_General_ISAPNP[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0xC,0x0,0x2), /* PNP0C02 General ID for reserving resources */
+			ISAPNP_TYPE(0x08,0x80,0x00),		/* type: System peripheral, Other */
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_IO_RANGE(
+			0x01,					/* decodes 16-bit ISA addr */
+			0x208,0x208,				/* min-max range I/O port */
+			0x04,0x04),				/* align=4 length=4 */
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
+/* PnP system entry to tell Windows 95 the obvious: That there's an ISA bus present */
+/* NTS: Examination of some old laptops of mine shows that these devices do not list any resources,
+ *      or at least, an old Toshiba of mine lists the PCI registers 0xCF8-0xCFF as motherboard resources
+ *      and defines no resources for the PCI Bus PnP device. */
+static const unsigned char ISAPNP_sysdev_ISA_BUS[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0xA,0x0,0x0), /* PNP0A00 ISA Bus */
+			ISAPNP_TYPE(0x06,0x04,0x00),		/* type: System device, peripheral bus */
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
+/* PnP system entry to tell Windows 95 the obvious: That there's a PCI bus present */
+static const unsigned char ISAPNP_sysdev_PCI_BUS[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0xA,0x0,0x3), /* PNP0A03 PCI Bus */
+			ISAPNP_TYPE(0x06,0x04,0x00),		/* type: System device, peripheral bus */
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
+Bitu ISAPNP_SysDevNodeCount_Probe(void) {
+	return ISAPNP_SysDevNodeCount;
+}
+
+bool ISAPNP_RegisterSysDev(const unsigned char *raw,Bitu len,bool already) {
+	if (ISAPNP_SysDevNodeCount >= MAX_ISA_PNP_SYSDEVNODES)
+		return false;
+
+	ISAPNP_SysDevNodes[ISAPNP_SysDevNodeCount] = new ISAPNP_SysDevNode(raw,len,already);
+	if (ISAPNP_SysDevNodes[ISAPNP_SysDevNodeCount] == NULL)
+		return false;
+
+	ISAPNP_SysDevNodeCount++;
+	if (ISAPNP_SysDevNodeLargest < (len+3))
+		ISAPNP_SysDevNodeLargest = len+3;
+
+	return true;
+}
+
+/* ISA PnP function calls have their parameters stored on the stack "C" __cdecl style. Parameters
+ * are either int, long, or FAR pointers. Like __cdecl an assembly language implementation pushes
+ * the function arguments on the stack BACKWARDS */
+static Bitu ISAPNP_Handler(bool protmode /* called from protected mode interface == true */) {
+	Bitu arg;
+	Bitu func,BiosSelector;
+
+	/* I like how the ISA PnP spec says that the 16-bit entry points (real and protected) are given 16-bit data segments
+	 * which implies that all segments involved might as well be 16-bit.
+	 *
+	 * Right?
+	 *
+	 * Well, guess what Windows 95 gives us when calling this entry point:
+	 *
+	 *     Segment SS = DS = 0x30  base=0 limit=0xFFFFFFFF
+	 *       SS:SP = 0x30:0xC138BADF or something like that from within BIOS.VXD
+	 *
+	 * Yeah... for a 16-bit code segment call. Right. Typical Microsoft. >:(
+	 *
+	 * This might also explain why my early experiments with Bochs always had the perpetual
+	 * APM BIOS that never worked but was always detected.
+	 *
+	 * ------------------------------------------------------------------------
+	 * Windows 95 OSR2:
+	 *
+	 * Windows 95 OSR2 however uses a 16-bit stack (where the stack segment is based somewhere
+	 * around 0xC1xxxxxx), all we have to do to correctly access it is work through the page tables.
+	 * This is within spec, but now Microsoft sends us a data segment that is based at virtual address
+	 * 0xC2xxxxxx, which is why I had to disable the "verify selector" routine */
+	arg = SegPhys(ss) + (reg_esp&cpu.stack.mask) + (2*2); /* entry point (real and protected) is 16-bit, expected to RETF (skip CS:IP) */
+
+	if (protmode != ISAPNP_CPU_ProtMode()) {
+		reg_ax = 0x84;/* BAD_PARAMETER */
+		return 0;
+	}
+
+	func = mem_readw(arg);
+
+	/* every function takes the form
+	 *
+	 * int __cdecl FAR (*entrypoint)(int Function...);
+	 *
+	 * so the first argument on the stack is an int that we read to determine what the caller is asking
+	 *
+	 * Don't forget in the real-mode world:
+	 *    sizeof(int) == 16 bits
+	 *    sizeof(long) == 32 bits
+	 */
+	switch (func) {
+		case 0: {		/* Get Number of System Nodes */
+			/* int __cdecl FAR (*entrypoint)(int Function,unsigned char FAR *NumNodes,unsigned int FAR *NodeSize,unsigned int BiosSelector);
+			 *								^ +0		 ^ +2						^ +6						^ +10						= 12 */
+			Bitu NumNodes_ptr = mem_readd(arg+2);
+			Bitu NodeSize_ptr = mem_readd(arg+6);
+			BiosSelector = mem_readw(arg+10);
+
+			if (!ISAPNP_Verify_BiosSelector(BiosSelector))
+				goto badBiosSelector;
+
+			if (NumNodes_ptr != 0) mem_writeb(ISAPNP_xlate_address(NumNodes_ptr),ISAPNP_SysDevNodeCount);
+			if (NodeSize_ptr != 0) mem_writew(ISAPNP_xlate_address(NodeSize_ptr),ISAPNP_SysDevNodeLargest);
+
+			reg_ax = 0x00;/* SUCCESS */
+		} break;
+		case 1: {		/* Get System Device Node */
+			/* int __cdecl FAR (*entrypoint)(int Function,unsigned char FAR *Node,struct DEV_NODE FAR *devNodeBuffer,unsigned int Control,unsigned int BiosSelector);
+			 *								^ +0		 ^ +2					^ +6								^ +10				^ +12						= 14 */
+			Bitu Node_ptr = mem_readd(arg+2);
+			Bitu devNodeBuffer_ptr = mem_readd(arg+6);
+			Bitu Control = mem_readw(arg+10);
+			BiosSelector = mem_readw(arg+12);
+			unsigned char Node;
+			Bitu i=0;
+
+			if (!ISAPNP_Verify_BiosSelector(BiosSelector))
+				goto badBiosSelector;
+
+			/* control bits 0-1 must be '01' or '10' but not '00' or '11' */
+			if (Control == 0 || (Control&3) == 3) {
+				LOG_MSG("ISAPNP Get System Device Node: Invalid Control value 0x%04x\n",(int)Control);
+				reg_ax = 0x84;/* BAD_PARAMETER */
+				break;
+			}
+
+			devNodeBuffer_ptr = ISAPNP_xlate_address(devNodeBuffer_ptr);
+			Node_ptr = ISAPNP_xlate_address(Node_ptr);
+			Node = mem_readb(Node_ptr);
+			if (Node >= ISAPNP_SysDevNodeCount) {
+				LOG_MSG("ISAPNP Get System Device Node: Invalid Node 0x%02x (max 0x%04x)\n",(int)Node,(int)ISAPNP_SysDevNodeCount);
+				reg_ax = 0x84;/* BAD_PARAMETER */
+				break;
+			}
+
+			const ISAPNP_SysDevNode *nd = ISAPNP_SysDevNodes[Node];
+
+			mem_writew(devNodeBuffer_ptr+0,(uint16_t)(nd->raw_len+3)); /* Length */
+			mem_writeb(devNodeBuffer_ptr+2,Node); /* on most PnP BIOS implementations I've seen "handle" is set to the same value as Node */
+			for (i=0;i < (Bitu)nd->raw_len;i++)
+				mem_writeb(devNodeBuffer_ptr+i+3,nd->raw[i]);
+
+//			LOG_MSG("ISAPNP OS asked for Node 0x%02x\n",Node);
+
+			if (++Node >= ISAPNP_SysDevNodeCount) Node = 0xFF; /* no more nodes */
+			mem_writeb(Node_ptr,Node);
+
+			reg_ax = 0x00;/* SUCCESS */
+		} break;
+		case 4: {		/* Send Message */
+			/* int __cdecl FAR (*entrypoint)(int Function,unsigned int Message,unsigned int BiosSelector);
+			 *								^ +0		 ^ +2				 ^ +4							= 6 */
+			Bitu Message = mem_readw(arg+2);
+			BiosSelector = mem_readw(arg+4);
+
+			if (!ISAPNP_Verify_BiosSelector(BiosSelector))
+				goto badBiosSelector;
+
+			switch (Message) {
+				case 0x41:	/* POWER_OFF */
+					LOG_MSG("Plug & Play OS requested power off.\n");
+					reg_ax = 0;
+					throw 1;
+					break;
+				case 0x42:	/* PNP_OS_ACTIVE */
+					LOG_MSG("Plug & Play OS reports itself active\n");
+					reg_ax = 0;
+					break;
+				case 0x43:	/* PNP_OS_INACTIVE */
+					LOG_MSG("Plug & Play OS reports itself inactive\n");
+					reg_ax = 0;
+					break;
+				default:
+					LOG_MSG("Unknown ISA PnP message 0x%04x\n",(int)Message);
+					reg_ax = 0x82;/* FUNCTION_NOT_SUPPORTED */
+					break;
+			}
+		} break;
+		case 0x40: {		/* Get PnP ISA configuration */
+			/* int __cdecl FAR (*entrypoint)(int Function,unsigned char far *struct,unsigned int BiosSelector);
+			 *								^ +0		 ^ +2					  ^ +6						= 8 */
+			Bitu struct_ptr = mem_readd(arg+2);
+			BiosSelector = mem_readw(arg+6);
+
+			if (!ISAPNP_Verify_BiosSelector(BiosSelector))
+				goto badBiosSelector;
+
+			/* struct isapnp_pnp_isa_cfg {
+				 uint8_t	revision;
+				 uint8_t	total_csn;
+				 uint16_t	isa_pnp_port;
+				 uint16_t	reserved;
+			 }; */
+
+			if (struct_ptr != 0) {
+				Bitu ph = ISAPNP_xlate_address(struct_ptr);
+				mem_writeb(ph+0,0x01);		/* ->revision = 0x01 */
+				mem_writeb(ph+1,ISA_PNP_devnext); /* ->total_csn */
+				mem_writew(ph+2,ISA_PNP_WPORT_BIOS);	/* ->isa_pnp_port */
+				mem_writew(ph+4,0);		/* ->reserved */
+			}
+
+			reg_ax = 0x00;/* SUCCESS */
+		} break;
+		default:
+			//LOG_MSG("Unsupported ISA PnP function 0x%04x\n",func);
+			reg_ax = 0x82;/* FUNCTION_NOT_SUPPORTED */
+			break;
+	}
+
+	return 0;
+badBiosSelector:
+	/* return an error. remind the user (possible developer) how lucky he is, a real
+	 * BIOS implementation would CRASH when misused like this */
+	LOG_MSG("ISA PnP function 0x%04x called with incorrect BiosSelector parameter 0x%04x\n",(int)func,(int)BiosSelector);
+
+	reg_ax = 0x84;/* BAD_PARAMETER */
+	return 0;
+}
+
+static Bitu ISAPNP_Handler_PM(void) {
+	return ISAPNP_Handler(true);
+}
+
+static Bitu ISAPNP_Handler_RM(void) {
+	return ISAPNP_Handler(false);
+}
+
+#define BIOS_ISAPNP_LOCATION	(PhysMake(0xf000,0xf100))
+
+#define BIOS_ISAPNP_LOCATION	(PhysMake(0xf000,0xf100))
+#endif
+
 void BIOS_SetupKeyboard(void);
 void BIOS_SetupDisks(void);
 
 class BIOS:public Module_base{
 private:
-	CALLBACK_HandlerObject callback[11];
+	CALLBACK_HandlerObject callback[13];
 public:
 	BIOS(Section* configuration):Module_base(configuration){
 		/* first boot state: the last run's Tandy DAC / SB ports must not survive */
@@ -1635,6 +2176,189 @@ public:
 			ent.type = 1;
 		}
 		BIOS_HostTimeSync();
+
+#if C_PNPBIOS
+		if (ISAPNPBIOS) {
+			PhysPt base = BIOS_ISAPNP_LOCATION;
+			unsigned int i;
+			unsigned char c,tmp[256];
+			RealPt call_pnp_rp,call_pnp_pp;
+
+			callback[11].Install(&ISAPNP_Handler_RM,CB_RETF,"ISA Plug & Play entry point (real)");
+			call_pnp_rp = callback[11].Get_RealPointer();
+
+			callback[12].Install(&ISAPNP_Handler_PM,CB_RETF,"ISA Plug & Play entry point (protected)");
+			call_pnp_pp = callback[12].Get_RealPointer();
+
+			phys_writeb(base+0,'$');
+			phys_writeb(base+1,'P');
+			phys_writeb(base+2,'n');
+			phys_writeb(base+3,'P');
+			phys_writeb(base+4,0x10);		/* Version:	1.0 */
+			phys_writeb(base+5,0x21);		/* Length:	0x21 bytes */
+			phys_writew(base+6,0x0000);		/* Control field:	Event notification not supported */
+			/* skip checksum atm */
+			phys_writed(base+9,0);			/* Event notify flag addr: (none) */
+			phys_writed(base+0xD,call_pnp_rp);	/* Real-mode entry point */
+			phys_writew(base+0x11,call_pnp_pp&0xFFFF); /* Protected mode offset */
+			phys_writed(base+0x13,(call_pnp_pp >> 12) & 0xFFFF0); /* Protected mode code segment base */
+			phys_writed(base+0x17,ISAPNP_ID('D','O','S',0,8,4,0));
+			phys_writew(base+0x1B,0xF000);		/* real-mode data segment */
+			phys_writed(base+0x1D,0xF0000);		/* protected mode data segment address */
+			/* run checksum */
+			c=0;
+			for (i=0;i < 0x21;i++) {
+				if (i != 8) c += phys_readb(base+i);
+			}
+			phys_writeb(base+8,0x100-c);		/* checksum value: set so that summing bytes across the struct == 0 */
+
+			/* input device (keyboard) */
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_Keyboard,sizeof(ISAPNP_sysdev_Keyboard),true))
+				LOG_MSG("ISAPNP register failed\n");
+
+			/* input device (mouse) */
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_Mouse,sizeof(ISAPNP_sysdev_Mouse),true))
+				LOG_MSG("ISAPNP register failed\n");
+
+			/* DMA controller */
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_DMA_Controller,sizeof(ISAPNP_sysdev_DMA_Controller),true))
+				LOG_MSG("ISAPNP register failed\n");
+
+			/* Interrupt controller */
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_PIC,sizeof(ISAPNP_sysdev_PIC),true))
+				LOG_MSG("ISAPNP register failed\n");
+
+			/* Timer */
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_Timer,sizeof(ISAPNP_sysdev_Timer),true))
+				LOG_MSG("ISAPNP register failed\n");
+
+			/* Realtime clock */
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_RTC,sizeof(ISAPNP_sysdev_RTC),true))
+				LOG_MSG("ISAPNP register failed\n");
+
+			/* PC speaker */
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_PC_Speaker,sizeof(ISAPNP_sysdev_PC_Speaker),true))
+				LOG_MSG("ISAPNP register failed\n");
+
+			/* System board */
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_System_Board,sizeof(ISAPNP_sysdev_System_Board),true))
+				LOG_MSG("ISAPNP register failed\n");
+
+			/* Motherboard PNP resources and general */
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_General_ISAPNP,sizeof(ISAPNP_sysdev_General_ISAPNP),true))
+				LOG_MSG("ISAPNP register failed\n");
+
+			/* ISA bus, meaning, a computer with ISA slots.
+			 * The purpose of this device is to convince Windows 95 to automatically install it's
+			 * "ISA Plug and Play bus" so that PnP devices are recognized automatically */
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_ISA_BUS,sizeof(ISAPNP_sysdev_ISA_BUS),true))
+				LOG_MSG("ISAPNP register failed\n");
+
+#if defined(PCI_FUNCTIONALITY_ENABLED)
+			/* PCI bus, meaning, a computer with PCI slots.
+			 * The purpose of this device is to tell Windows 95 that a PCI bus is present. Without
+			 * this entry, PCI devices will not be recognized until you manually install the PCI driver. */
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_PCI_BUS,sizeof(ISAPNP_sysdev_PCI_BUS),true))
+				LOG_MSG("ISAPNP register failed\n");
+#endif
+
+#if (C_FPU)
+			/* Numeric Coprocessor */
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_Numeric_Coprocessor,sizeof(ISAPNP_sysdev_Numeric_Coprocessor),true))
+				LOG_MSG("ISAPNP register failed\n");
+#endif
+
+			/* RAM resources. we have to construct it */
+			/* NTS: We don't do this here, but I have an old Toshiba laptop who's PnP BIOS uses
+			 *      this device ID to report both RAM and ROM regions. */
+			{
+				Bitu max = MEM_TotalPages() * 4096;
+				const unsigned char h1[9] = {
+					ISAPNP_SYSDEV_HEADER(
+						ISAPNP_ID('P','N','P',0x0,0xC,0x0,0x1), /* PNP0C01 System device, motherboard resources */
+						ISAPNP_TYPE(0x05,0x00,0x00),		/* type: Memory, RAM, general */
+						0x0001 | 0x0002)
+				};
+
+				i = 0;
+				memcpy(tmp+i,h1,9); i += 9;			/* can't disable, can't configure */
+				/*----------allocated--------*/
+				tmp[i+0] = 0x80 | 6;				/* 32-bit memory range */
+				tmp[i+1] = 9;					/* length=9 */
+				tmp[i+2] = 0;
+				tmp[i+3] = 0x01;				/* writeable, no cache, 8-bit, not shadowable, not ROM */
+				host_writed(tmp+i+4,0x00000);			/* base */
+				host_writed(tmp+i+8,max > 0xA0000 ? 0xA0000 : 0x00000); /* length */
+				i += 9+3;
+
+				if (max > 0x100000) {
+					tmp[i+0] = 0x80 | 6;				/* 32-bit memory range */
+					tmp[i+1] = 9;					/* length=9 */
+					tmp[i+2] = 0;
+					tmp[i+3] = 0x01;
+					host_writed(tmp+i+4,0x100000);			/* base */
+					host_writed(tmp+i+8,max-0x100000);		/* length */
+					i += 9+3;
+				}
+
+				tmp[i+0] = 0x79;				/* END TAG */
+				tmp[i+1] = 0x00;
+				i += 2;
+				/*-------------possible-----------*/
+				tmp[i+0] = 0x79;				/* END TAG */
+				tmp[i+1] = 0x00;
+				i += 2;
+				/*-------------compatible---------*/
+				tmp[i+0] = 0x79;				/* END TAG */
+				tmp[i+1] = 0x00;
+				i += 2;
+
+				if (!ISAPNP_RegisterSysDev(tmp,i))
+					LOG_MSG("ISAPNP register failed\n");
+			}
+
+			/* register parallel ports */
+			for (Bitu portn=0;portn < 3;portn++) {
+				Bitu port = mem_readw(BIOS_ADDRESS_LPT1+(portn*2));
+				if (port != 0) {
+					const unsigned char h1[9] = {
+						ISAPNP_SYSDEV_HEADER(
+							ISAPNP_ID('P','N','P',0x0,0x4,0x0,0x0), /* PNP0400 Standard LPT printer port */
+							ISAPNP_TYPE(0x07,0x01,0x00),		/* type: General parallel port */
+							0x0001 | 0x0002)
+					};
+
+					i = 0;
+					memcpy(tmp+i,h1,9); i += 9;			/* can't disable, can't configure */
+					/*----------allocated--------*/
+					tmp[i+0] = (8 << 3) | 7;			/* IO resource */
+					tmp[i+1] = 0x01;				/* 16-bit decode */
+					host_writew(tmp+i+2,port);			/* min */
+					host_writew(tmp+i+4,port);			/* max */
+					tmp[i+6] = 0x10;				/* align */
+					tmp[i+7] = 0x03;				/* length */
+					i += 7+1;
+
+					/* TODO: If/when LPT emulation handles the IRQ, add IRQ resource here */
+
+					tmp[i+0] = 0x79;				/* END TAG */
+					tmp[i+1] = 0x00;
+					i += 2;
+					/*-------------possible-----------*/
+					tmp[i+0] = 0x79;				/* END TAG */
+					tmp[i+1] = 0x00;
+					i += 2;
+					/*-------------compatible---------*/
+					tmp[i+0] = 0x79;				/* END TAG */
+					tmp[i+1] = 0x00;
+					i += 2;
+
+					if (!ISAPNP_RegisterSysDev(tmp,i))
+						LOG_MSG("ISAPNP register failed\n");
+				}
+			}
+		}
+#endif
 	}
 	~BIOS(){
 		/* abort DAC playing */
@@ -1668,6 +2392,9 @@ public:
 static BIOS* test;
 
 void BIOS_Destroy(Section* /*sec*/){
+#if C_PNPBIOS
+	ISA_PNP_FreeAllSysNodeDevs();
+#endif
 	delete test;
 }
 
