@@ -42,6 +42,7 @@
 #include "ints/int10.h"
 #include "render.h"
 #include "pci_bus.h"
+#include "ide.h"
 
 Config * control;
 MachineType machine;
@@ -522,6 +523,45 @@ void DOSBOX_Init(void) {
 
 #if defined(PCI_FUNCTIONALITY_ENABLED)
 	secprop=control->AddSection_prop("pci",&PCI_Init,false); //PCI bus
+#endif
+
+#if C_IDE
+	secprop=control->AddSection_prop("ide, primary",&IDE_Primary_Init,true);
+	Pbool = secprop->Add_bool("enable",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Enable the primary IDE controller (ports 1F0/3F6, IRQ14).");
+	Phex = secprop->Add_hex("io",Property::Changeable::OnlyAtStart,0);
+	Phex->Set_help("Base I/O port (default 1F0).");
+	Phex = secprop->Add_hex("altio",Property::Changeable::OnlyAtStart,0);
+	Phex->Set_help("Alternate I/O port (default 3F6).");
+	Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,0);
+	Pint->Set_help("IRQ (default 14).");
+	Pbool = secprop->Add_bool("enable pio32",Property::Changeable::OnlyAtStart,true);
+	Pbool->Set_help("Allow 32-bit PIO transfers to the data port.");
+	Pbool = secprop->Add_bool("ignore pio32",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Ignore 32-bit accesses to the data port.");
+	Pbool = secprop->Add_bool("int13fakeio",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Replay the IDE register accesses a real BIOS would make on INT 13h disk I/O (for 32-bit disk drivers that probe the controller).");
+	Pbool = secprop->Add_bool("int13fakev86io",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("In virtual 8086 mode, replay them through real in/out instructions so an OS port trap sees them.");
+
+	secprop=control->AddSection_prop("ide, secondary",&IDE_Secondary_Init,true);
+	Pbool = secprop->Add_bool("enable",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Enable the secondary IDE controller (ports 170/376, IRQ15).");
+	Phex = secprop->Add_hex("io",Property::Changeable::OnlyAtStart,0);
+	Phex->Set_help("Base I/O port (default 170).");
+	Phex = secprop->Add_hex("altio",Property::Changeable::OnlyAtStart,0);
+	Phex->Set_help("Alternate I/O port (default 376).");
+	Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,0);
+	Pint->Set_help("IRQ (default 15).");
+	Pbool = secprop->Add_bool("enable pio32",Property::Changeable::OnlyAtStart,true);
+	Pbool->Set_help("Allow 32-bit PIO transfers to the data port.");
+	Pbool = secprop->Add_bool("ignore pio32",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Ignore 32-bit accesses to the data port.");
+	Pbool = secprop->Add_bool("int13fakeio",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Replay the IDE register accesses a real BIOS would make on INT 13h disk I/O (for 32-bit disk drivers that probe the controller).");
+	Pbool = secprop->Add_bool("int13fakev86io",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("In virtual 8086 mode, replay them through real in/out instructions so an OS port trap sees them.");
+
 #endif
 
 

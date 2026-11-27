@@ -53,6 +53,12 @@
 /* Enable memory function inlining in */
 #define C_CORE_INLINE 1
 
+#ifdef HW_RVL
+#define C_IDE 0
+#else
+#define C_IDE 1
+#endif
+
 /* Enable the FPU module, still only for beta testing */
 #define C_FPU 1
 

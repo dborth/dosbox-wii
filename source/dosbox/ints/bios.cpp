@@ -1992,6 +1992,15 @@ public:
 		RealSetVec(0x72,CALLBACK_RealPointer(call_irq_default)); // IRQ 10
 		RealSetVec(0x73,CALLBACK_RealPointer(call_irq_default)); // IRQ 11
 
+#if C_IDE
+		Bitu call_irq14=CALLBACK_Allocate();
+		CALLBACK_Setup(call_irq14,NULL,CB_IRET_EOI_PIC2,"irq 14 ide");
+		RealSetVec(0x76,CALLBACK_RealPointer(call_irq14));
+		Bitu call_irq15=CALLBACK_Allocate();
+		CALLBACK_Setup(call_irq15,NULL,CB_IRET_EOI_PIC2,"irq 15 ide");
+		RealSetVec(0x77,CALLBACK_RealPointer(call_irq15));
+#endif
+
 		// INT 05h: Print Screen
 		// IRQ1 handler calls it when PrtSc key is pressed; does nothing unless hooked
 		phys_writeb(Real2Phys(BIOS_DEFAULT_INT5_LOCATION),0xcf);

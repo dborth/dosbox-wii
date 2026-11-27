@@ -126,6 +126,8 @@ void CPU_HLT(Bitu oldeip);
 bool CPU_POPF(Bitu use32);
 bool CPU_PUSHF(Bitu use32);
 bool CPU_CLI(void);
+Bitu CPU_ForceV86FakeIO_In(Bitu port,Bitu len);
+void CPU_ForceV86FakeIO_Out(Bitu port,Bitu val,Bitu len);
 bool CPU_STI(void);
 
 bool CPU_IO_Exception(Bitu port,Bitu size);

@@ -29,6 +29,7 @@
 #include "setup.h"
 #include "programs.h"
 #include "paging.h"
+#include "callback.h"
 #include "lazyflags.h"
 #include "support.h"
 
@@ -200,6 +201,33 @@ bool CPU_STI(void) {
  		SETFLAGBIT(IF,true);
 		return false;
 	}
+}
+
+extern Bitu call_priv_io;
+
+static INLINE Bitu v86fake_io_off(Bitu len,bool is_out) {
+	Bitu idx = (len==4)?2u:(len-1u);
+	return is_out ? (0x8u + idx*2u) : (idx*2u);
+}
+
+Bitu CPU_ForceV86FakeIO_In(Bitu port,Bitu len) {
+	uint32_t old_eax=reg_eax, old_edx=reg_edx;
+	reg_edx=(uint32_t)port;
+	RealPt rp=CALLBACK_RealPointer(call_priv_io);
+	CALLBACK_RunRealFar(RealSeg(rp),(uint16_t)(RealOff(rp)+v86fake_io_off(len,false)));
+	uint32_t ret=reg_eax;
+	if (len==1) ret&=0xFF; else if (len==2) ret&=0xFFFF;
+	reg_eax=old_eax; reg_edx=old_edx;
+	return ret;
+}
+
+void CPU_ForceV86FakeIO_Out(Bitu port,Bitu val,Bitu len) {
+	uint32_t old_eax=reg_eax, old_edx=reg_edx;
+	reg_edx=(uint32_t)port;
+	reg_eax=(uint32_t)val;
+	RealPt rp=CALLBACK_RealPointer(call_priv_io);
+	CALLBACK_RunRealFar(RealSeg(rp),(uint16_t)(RealOff(rp)+v86fake_io_off(len,true)));
+	reg_eax=old_eax; reg_edx=old_edx;
 }
 
 bool CPU_POPF(Bitu use32) {

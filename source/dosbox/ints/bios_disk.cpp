@@ -26,6 +26,7 @@
 #include "dos_inc.h" /* for Drives[] */
 #include "../dos/drives.h"
 #include "mapper.h"
+#include "ide.h"
 
 
 
@@ -271,6 +272,10 @@ Bit8u imageDisk::GetBiosType(void) {
 	} else return 0;
 }
 
+Bit64u imageDisk::getLBA(void) {
+	return (Bit64u)cylinders * heads * sectors;
+}
+
 Bit32u imageDisk::getSectSize(void) {
 	return sector_size;
 }
@@ -381,6 +386,9 @@ static Bitu INT13_DiskHandler(void) {
 				return CBRET_NONE;
 			}
 			if (machine!=MCH_PCJR && reg_dl<0x80) reg_ip++;
+#if C_IDE
+			if (reg_dl >= 0x80) IDE_ResetDiskByBIOS(reg_dl);
+#endif
 			last_status = 0x00;
 			CALLBACK_SCF(false);
 		}
@@ -430,6 +438,9 @@ static Bitu INT13_DiskHandler(void) {
 		bufptr = reg_bx;
 		for(i=0;i<reg_al;i++) {
 			last_status = imageDiskList[drivenum]->Read_Sector((Bit32u)reg_dh, (Bit32u)(reg_ch | ((reg_cl & 0xc0)<< 2)), (Bit32u)((reg_cl & 63)+i), sectbuf);
+#if C_IDE
+			IDE_EmuINT13DiskReadByBIOS(reg_dl, (Bit32u)(reg_ch | ((reg_cl & 0xc0)<< 2)), (Bit32u)reg_dh, (Bit32u)((reg_cl & 63)+i));
+#endif
 			if((last_status != 0x00) || (killRead)) {
 				LOG_MSG("Error in disk read");
 				killRead = false;

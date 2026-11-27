@@ -34,6 +34,7 @@
 #include "dos_inc.h"
 #include "bios.h"
 #include "bios_disk.h" 
+#include "ide.h"
 #include "setup.h"
 #include "control.h"
 #include "inout.h"
@@ -92,6 +93,9 @@ const char* UnmountHelper(char umount) {
 	}
 
 	if (i_drive < MAX_DISK_IMAGES && imageDiskList[i_drive]) {
+#if C_IDE
+		if (i_drive >= 2) IDE_Hard_Disk_Detach(i_drive);
+#endif
 		delete imageDiskList[i_drive];
 		imageDiskList[i_drive] = NULL;
 	}
@@ -1556,8 +1560,23 @@ public:
 			imageDisk * newImage = new imageDisk(newDisk, temp_line.c_str(), imagesize, hdd);
 
 			if (hdd) newImage->Set_Geometry(sizes[2],sizes[3],sizes[1],sizes[0]);
-			if(imageDiskList[drive - '0'] != NULL) delete imageDiskList[drive - '0'];
+			if(imageDiskList[drive - '0'] != NULL) {
+#if C_IDE
+				if ((drive - '0') >= 2) IDE_Hard_Disk_Detach(drive - '0');
+#endif
+				delete imageDiskList[drive - '0'];
+			}
 			imageDiskList[drive - '0'] = newImage;
+#if C_IDE
+			if (hdd && (drive - '0') >= 2) {
+				signed char ide_index = -1;
+				bool ide_slave = false;
+				if ((drive - '0') == 2) { ide_index = 0; ide_slave = false; }
+				else if ((drive - '0') == 3) { ide_index = 0; ide_slave = true; }
+				else IDE_Auto(ide_index, ide_slave);
+				if (ide_index >= 0) IDE_Hard_Disk_Attach(ide_index, ide_slave, drive - '0');
+			}
+#endif
 			updateDPT();
 			WriteOut(MSG_Get("PROGRAM_IMGMOUNT_MOUNT_NUMBER"),drive - '0',temp_line.c_str());
 		}
