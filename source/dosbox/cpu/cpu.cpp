@@ -49,6 +49,9 @@ CPU_Regs cpu_regs;
 CPUBlock cpu;
 Segments Segs;
 
+bool enable_pse = false;
+bool do_pse = false;
+
 Bit32s CPU_Cycles = 0;
 Bit32s CPU_CycleLeft = 3000;
 Bit32s CPU_CycleMax = 3000;
@@ -1609,6 +1612,17 @@ void CPU_SET_CRX(Bitu cr,Bitu value) {
 	case 3:
 		PAGING_SetDirBase(value);
 		break;
+	case 4:
+		{
+			bool new_pse = enable_pse && (value & 0x10);
+			if (new_pse != do_pse) {
+				do_pse = new_pse;
+				PAGING_ClearTLB();
+				LOG(LOG_CPU,LOG_NORMAL)("CR4 write 0x%x: PSE %s",value,do_pse?"on":"off");
+			}
+			cpu.cr4=value;
+		}
+		break;
 	default:
 		LOG(LOG_CPU,LOG_ERROR)("Unhandled MOV CR%d,%X",cr,value);
 		break;
@@ -1636,6 +1650,8 @@ Bitu CPU_GET_CRX(Bitu cr) {
 		return paging.cr2;
 	case 3:
 		return PAGING_GetDirBase() & 0xfffff000;
+	case 4:
+		return cpu.cr4;
 	default:
 		LOG(LOG_CPU,LOG_ERROR)("Unhandled MOV XXX, CR%d",cr);
 		break;
@@ -2042,7 +2058,7 @@ bool CPU_CPUID(void) {
 			reg_eax=0x513;		/* intel pentium */
 			reg_ebx=0;			/* Not Supported */
 			reg_ecx=0;			/* No features */
-			reg_edx=0x00000011;	/* FPU+TimeStamp/RDTSC */
+			reg_edx=0x00000011 | (enable_pse ? 0x08 : 0);
 		} else {
 			return false;
 		}
@@ -2399,6 +2415,15 @@ public:
 		} else if (cputype == "pentium_slow") {
 			CPU_ArchitectureType = CPU_ARCHTYPE_PENTIUMSLOW;
 		}
+
+		{
+			const char *pse = section->Get_string("enable pse");
+			if (!strcmp(pse,"pse")) enable_pse = true;
+			else if (!strcmp(pse,"none") || !strcmp(pse,"false")) enable_pse = false;
+			else enable_pse = (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMSLOW);
+		}
+		do_pse = false;
+		cpu.cr4 = 0;
 
 		if (CPU_ArchitectureType>=CPU_ARCHTYPE_486NEWSLOW) CPU_extflags_toggle=(FLAG_ID|FLAG_AC);
 		else if (CPU_ArchitectureType>=CPU_ARCHTYPE_486OLDSLOW) CPU_extflags_toggle=(FLAG_AC);

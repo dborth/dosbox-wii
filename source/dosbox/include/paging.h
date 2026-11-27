@@ -133,6 +133,71 @@ struct X86_PageEntryBlock{
 	Bit32u		base:20;
 #endif
 } GCC_ATTRIBUTE(packed);
+
+struct X86_PageDirEntryBlock{
+#ifdef WORDS_BIGENDIAN
+	Bit32u		base:20;
+	Bit32u		avl:3;
+	Bit32u		g:1;
+	Bit32u		ps:1;
+	Bit32u		d:1;
+	Bit32u		a:1;
+	Bit32u		pcd:1;
+	Bit32u		pwt:1;
+	Bit32u		us:1;
+	Bit32u		wr:1;
+	Bit32u		p:1;
+#else
+	Bit32u		p:1;
+	Bit32u		wr:1;
+	Bit32u		us:1;
+	Bit32u		pwt:1;
+	Bit32u		pcd:1;
+	Bit32u		a:1;
+	Bit32u		d:1;
+	Bit32u		ps:1;
+	Bit32u		g:1;
+	Bit32u		avl:3;
+	Bit32u		base:20;
+#endif
+} GCC_ATTRIBUTE(packed);
+
+struct X86_PageDir4MBEntryBlock{
+#ifdef WORDS_BIGENDIAN
+	Bit32u		base22:10;
+	Bit32u		reserved:1;
+	Bit32u		base32:8;
+	Bit32u		pat:1;
+	Bit32u		avl:3;
+	Bit32u		g:1;
+	Bit32u		ps:1;
+	Bit32u		d:1;
+	Bit32u		a:1;
+	Bit32u		pcd:1;
+	Bit32u		pwt:1;
+	Bit32u		us:1;
+	Bit32u		wr:1;
+	Bit32u		p:1;
+#else
+	Bit32u		p:1;
+	Bit32u		wr:1;
+	Bit32u		us:1;
+	Bit32u		pwt:1;
+	Bit32u		pcd:1;
+	Bit32u		a:1;
+	Bit32u		d:1;
+	Bit32u		ps:1;
+	Bit32u		g:1;
+	Bit32u		avl:3;
+	Bit32u		pat:1;
+	Bit32u		base32:8;
+	Bit32u		reserved:1;
+	Bit32u		base22:10;
+#endif
+	Bitu getBase(Bitu lin_page) const {
+		return (base22 << 10) + (lin_page & 0x3ff);
+	}
+} GCC_ATTRIBUTE(packed);
 #ifdef _MSC_VER
 #pragma pack ()
 #endif
@@ -141,6 +206,8 @@ struct X86_PageEntryBlock{
 union X86PageEntry {
 	Bit32u load;
 	X86_PageEntryBlock block;
+	X86_PageDirEntryBlock dirblock;
+	X86_PageDir4MBEntryBlock dirblock4mb;
 };
 
 #if !defined(USE_FULL_TLB)

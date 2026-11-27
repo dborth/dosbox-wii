@@ -31,6 +31,8 @@
 #include "setup.h"
 #include "drivers/BulkMemory.h"
 
+extern bool do_pse;
+
 #define LINK_TOTAL		(64*1024)
 
 #define USERWRITE_PROHIBITED			((cpu.cpl&cpu.mpl)==3)
@@ -206,6 +208,11 @@ static INLINE void InitPageCheckPresence(PhysPt lin_addr,bool writing,X86PageEnt
 		if (GCC_UNLIKELY(!table.block.p))
 			E_Exit("Pagefault didn't correct table");
 	}
+	if (do_pse && table.dirblock.ps) {
+		entry.load=table.load;
+		entry.block.base=(Bitu)table.dirblock4mb.getBase(lin_page);
+		return;
+	}
 	Bitu entry_addr=(table.block.base<<12)+t_index*4;
 	entry.load=phys_readd(entry_addr);
 	if (!entry.block.p) {
@@ -215,6 +222,16 @@ static INLINE void InitPageCheckPresence(PhysPt lin_addr,bool writing,X86PageEnt
 		entry.load=phys_readd(entry_addr);
 		if (GCC_UNLIKELY(!entry.block.p))
 			E_Exit("Pagefault didn't correct page");
+	}
+}
+
+static INLINE void InitPage_WriteEntryBits(Bitu lin_page,X86PageEntry& table,X86PageEntry& entry) {
+	if (do_pse && table.dirblock.ps) {
+		table.dirblock4mb.a=entry.block.a;
+		table.dirblock4mb.d=entry.block.d;
+		phys_writed((paging.base.page<<12)+(lin_page >> 10)*4,table.load);
+	} else {
+		phys_writed((table.block.base<<12)+(lin_page & 0x3ff)*4,entry.load);
 	}
 }
 			
@@ -229,6 +246,11 @@ static INLINE bool InitPageCheckPresence_CheckOnly(PhysPt lin_addr,bool writing,
 		cpu.exception.which=EXCEPTION_PF;
 		cpu.exception.error=(writing?0x02:0x00) | (((cpu.cpl&cpu.mpl)==0)?0x00:0x04);
 		return false;
+	}
+	if (do_pse && table.dirblock.ps) {
+		entry.load=table.load;
+		entry.block.base=(Bitu)table.dirblock4mb.getBase(lin_page);
+		return true;
 	}
 	Bitu entry_addr=(table.block.base<<12)+t_index*4;
 	entry.load=phys_readd(entry_addr);
@@ -400,7 +422,7 @@ public:
 				// page will be fully linked so we can't track later writes
 				if (writing || (priv_check==0)) entry.block.d=1;		// mark page as dirty
 
-				phys_writed((table.block.base<<12)+(lin_page & 0x3ff)*4,entry.load);
+				InitPage_WriteEntryBits(lin_page,table,entry);
 			}
 
 			phys_page=entry.block.base;
@@ -474,7 +496,7 @@ public:
 			}
 			if (!entry.block.a) {
 				entry.block.a=1;					//Set access
-				phys_writed((table.block.base<<12)+(lin_page & 0x3ff)*4,entry.load);
+				InitPage_WriteEntryBits(lin_page,table,entry);
 			}
 			phys_page=entry.block.base;
 			// maybe use read-only page here if possible
@@ -557,7 +579,7 @@ public:
 			if ((!entry.block.a) || (!entry.block.d)) {
 				entry.block.a=1;	//Set access
 				entry.block.d=1;	//Set dirty
-				phys_writed((table.block.base<<12)+(lin_page & 0x3ff)*4,entry.load);
+				InitPage_WriteEntryBits(lin_page,table,entry);
 			}
 			phys_page=entry.block.base;
 			PAGING_LinkPage(lin_page,phys_page);
@@ -607,7 +629,7 @@ public:
 			}
 			if (!entry.block.a) {
 				entry.block.a=1;	//Set access
-				phys_writed((table.block.base<<12)+(lin_page & 0x3ff)*4,entry.load);
+				InitPage_WriteEntryBits(lin_page,table,entry);
 			}
 			phys_page=entry.block.base;
 		} else {
@@ -626,6 +648,10 @@ bool PAGING_MakePhysPage(Bitu & page) {
 		X86PageEntry table;
 		table.load=phys_readd((paging.base.page<<12)+d_index*4);
 		if (!table.block.p) return false;
+		if (do_pse && table.dirblock.ps) {
+			page=(Bitu)table.dirblock4mb.getBase(page);
+			return true;
+		}
 		X86PageEntry entry;
 		entry.load=phys_readd((table.block.base<<12)+t_index*4);
 		if (!entry.block.p) return false;
