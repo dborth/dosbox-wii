@@ -390,7 +390,13 @@ public:
 		RegisterPCIDevice(new PCI_HostBridge());
 		if (svgaCard == SVGA_S3Trio)
 			RegisterPCIDevice(new PCI_S3_VGA());
+#if C_IDE
+		Bits piix3 = RegisterPCIDevice(new PCI_PIIX3_ISA());
+		if (piix3 >= 0)
+			RegisterPCIDevice(new PCI_PIIX3_IDE(), piix3);
+#else
 		RegisterPCIDevice(new PCI_PIIX3_ISA());
+#endif
 	}
 
 	~PCI(){
