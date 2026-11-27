@@ -317,6 +317,31 @@ static bool driveInactive(Bit8u driveNum) {
 }
 
 
+static struct {
+	Bit8u  sz;
+	Bit8u  res;
+	Bit16u num;
+	Bit16u off;
+	Bit16u seg;
+	Bit32u sector;
+} dap;
+
+static void readDAP(Bit16u seg, Bit16u off) {
+	dap.sz  = real_readb(seg,off++);
+	dap.res = real_readb(seg,off++);
+	dap.num = real_readw(seg,off); off += 2;
+	dap.off = real_readw(seg,off); off += 2;
+	dap.seg = real_readw(seg,off); off += 2;
+
+	dap.sector = real_readd(seg,off); off += 4;
+
+	if (real_readd(seg,off)) {
+		LOG(LOG_BIOS,LOG_WARN)("INT13: 64-bit sector addressing not supported");
+		dap.num = 0; /* this will cause calling INT 13h code to return an error */
+	}
+}
+
+
 static Bitu INT13_DiskHandler(void) {
 	Bit16u segat, bufptr;
 	Bit8u sectbuf[512];
@@ -572,6 +597,133 @@ static Bitu INT13_DiskHandler(void) {
 		reg_ah = 0x00;
 		CALLBACK_SCF(false);
 		break;
+	case 0x41: /* Check Extensions Present */
+		if ((reg_bx == 0x55aa) && !(driveInactive(drivenum))) {
+			reg_ah = 0x1; /* 1.x extension supported */
+			reg_bx = 0xaa55;  /* Extensions installed */
+			reg_cx = 0x1; /* Extended disk access functions (AH=42h-44h,47h,48h) supported */
+			CALLBACK_SCF(false);
+			break;
+		}
+		CALLBACK_SCF(true);
+		break;
+	case 0x42: /* Extended Read Sectors From Drive */
+		/* Read Disk Address Packet */
+		readDAP(SegValue(ds),reg_si);
+
+		if (dap.num==0) {
+			reg_ah = 0x01;
+			CALLBACK_SCF(true);
+			return CBRET_NONE;
+		}
+
+		if (!any_images) {
+			// Inherit the Earth cdrom (uses it as disk test)
+			if (((reg_dl&0x80)==0x80) && (reg_dh==0) && ((reg_cl&0x3f)==1)) {
+				reg_ah = 0;
+				CALLBACK_SCF(false);
+				return CBRET_NONE;
+			}
+		}
+		if (driveInactive(drivenum)) {
+			reg_ah = 0xff;
+			CALLBACK_SCF(true);
+			return CBRET_NONE;
+		}
+
+		segat = dap.seg;
+		bufptr = dap.off;
+		for(i=0;i<dap.num;i++) {
+			last_status = imageDiskList[drivenum]->Read_AbsoluteSector(dap.sector+i, sectbuf);
+			if(last_status != 0x00) {
+				real_writew(SegValue(ds),reg_si+2,i);
+				reg_ah = 0x04;
+				CALLBACK_SCF(true);
+				return CBRET_NONE;
+			}
+			for(t=0;t<512;t++) {
+				real_writeb(segat,bufptr,sectbuf[t]);
+				bufptr++;
+			}
+		}
+		reg_ah = 0x00;
+		CALLBACK_SCF(false);
+		break;
+	case 0x43: /* Extended Write Sectors to Drive */
+		if(driveInactive(drivenum)) {
+			reg_ah = 0xff;
+			CALLBACK_SCF(true);
+			return CBRET_NONE;
+		}
+		/* Read Disk Address Packet */
+		readDAP(SegValue(ds),reg_si);
+		if (dap.num==0) {
+			reg_ah = 0x01;
+			CALLBACK_SCF(true);
+			return CBRET_NONE;
+		}
+		bufptr = dap.off;
+		for(i=0;i<dap.num;i++) {
+			for(t=0;t<imageDiskList[drivenum]->getSectSize();t++) {
+				sectbuf[t] = real_readb(dap.seg,bufptr);
+				bufptr++;
+			}
+			last_status = imageDiskList[drivenum]->Write_AbsoluteSector(dap.sector+i, &sectbuf[0]);
+			if(last_status != 0x00) {
+				CALLBACK_SCF(true);
+				return CBRET_NONE;
+			}
+		}
+		reg_ah = 0x00;
+		CALLBACK_SCF(false);
+		break;
+	case 0x44:
+		if(driveInactive(drivenum)) {
+			reg_ah = 0xff;
+			CALLBACK_SCF(true);
+			return CBRET_NONE;
+		}
+		reg_ah = 0x00;
+		CALLBACK_SCF(false);
+		break;
+	case 0x48: {
+		Bit16u bufsz;
+		Bit32u tmpheads, tmpcyl, tmpsect, tmpsize;
+		Bit64u LBA = 0;
+
+		if(driveInactive(drivenum)) {
+			reg_ah = 0xff;
+			CALLBACK_SCF(true);
+			return CBRET_NONE;
+		}
+
+		segat = SegValue(ds);
+		bufptr = reg_si;
+		bufsz = real_readw(segat,bufptr+0);
+		if (bufsz < 0x1A) {
+			reg_ah = 0xff;
+			CALLBACK_SCF(true);
+			return CBRET_NONE;
+		}
+		if (bufsz > 0x1E) bufsz = 0x1E;
+		else bufsz = 0x1A;
+
+		imageDiskList[drivenum]->Get_Geometry(&tmpheads, &tmpcyl, &tmpsect, &tmpsize);
+		LBA = (Bit64u)tmpcyl * tmpheads * tmpsect;
+		real_writew(segat,bufptr+0x00,bufsz);
+		real_writew(segat,bufptr+0x02,0x0003);  /* C/H/S valid, DMA boundary errors handled */
+		real_writed(segat,bufptr+0x04,tmpcyl);
+		real_writed(segat,bufptr+0x08,tmpheads);
+		real_writed(segat,bufptr+0x0C,tmpsect);
+		real_writed(segat,bufptr+0x10,(Bit32u)(LBA & 0xFFFFFFFF));
+		real_writed(segat,bufptr+0x14,0);
+		real_writew(segat,bufptr+0x18,512);
+		if (bufsz >= 0x1E)
+			real_writed(segat,bufptr+0x1A,0xFFFFFFFF); /* no EDD information available */
+
+		reg_ah = 0x00;
+		CALLBACK_SCF(false);
+		} break;
 	default:
 		LOG(LOG_BIOS,LOG_ERROR)("INT13: Function %x called on drive %x (dos drive %d)", reg_ah,  reg_dl, drivenum);
 		reg_ah=0xff;
