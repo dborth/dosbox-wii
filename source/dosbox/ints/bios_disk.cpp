@@ -163,10 +163,20 @@ Bit8u imageDisk::Read_AbsoluteSector(Bit32u sectnum, void * data) {
 
 	bytenum = sectnum * sector_size;
 
-	if (last_action==WRITE || bytenum!=current_fpos) fseek(diskimg,bytenum,SEEK_SET);
+	if (last_action==WRITE || bytenum!=current_fpos) {
+		if (fseek(diskimg,bytenum,SEEK_SET) != 0) {
+			current_fpos = 0xFFFFFFFFu;
+			memset(data, 0, sector_size);
+			return 0x04;	/* sector not found */
+		}
+	}
 	size_t ret=fread(data, 1, sector_size, diskimg);
 	current_fpos=bytenum+ret;
 	last_action=READ;
+	if (ret < sector_size) {
+		memset((Bit8u*)data + ret, 0, sector_size - ret);
+		if (ret == 0) return 0x04;
+	}
 
 	return 0x00;
 }
@@ -187,12 +197,17 @@ Bit8u imageDisk::Write_AbsoluteSector(Bit32u sectnum, void *data) {
 
 	//LOG_MSG("Writing sectors to %ld at bytenum %d", sectnum, bytenum);
 
-	if (last_action==READ || bytenum!=current_fpos) fseek(diskimg,bytenum,SEEK_SET);
+	if (last_action==READ || bytenum!=current_fpos) {
+		if (fseek(diskimg,bytenum,SEEK_SET) != 0) {
+			current_fpos = 0xFFFFFFFFu;
+			return 0x05;
+		}
+	}
 	size_t ret=fwrite(data, 1, sector_size, diskimg);
 	current_fpos=bytenum+ret;
 	last_action=WRITE;
 
-	return ((ret>0)?0x00:0x05);
+	return ((ret==sector_size)?0x00:0x05);
 
 }
 
@@ -423,7 +438,8 @@ static Bitu INT13_DiskHandler(void) {
 
 			last_status = imageDiskList[drivenum]->Write_Sector((Bit32u)reg_dh, (Bit32u)(reg_ch | ((reg_cl & 0xc0) << 2)), (Bit32u)((reg_cl & 63) + i), &sectbuf[0]);
 			if(last_status != 0x00) {
-            CALLBACK_SCF(true);
+				reg_ah = last_status;
+				CALLBACK_SCF(true);
 				return CBRET_NONE;
 			}
         }
@@ -486,6 +502,7 @@ static Bitu INT13_DiskHandler(void) {
 		imageDiskList[drivenum]->Get_Geometry(&tmpheads, &tmpcyl, &tmpsect, &tmpsize);
 		if (tmpcyl==0) LOG(LOG_BIOS,LOG_ERROR)("INT13 DrivParm: cylinder count zero!");
 		else tmpcyl--;		// cylinder count -> max cylinder
+		if (tmpcyl > 1023) tmpcyl = 1023;
 		if (tmpheads==0) LOG(LOG_BIOS,LOG_ERROR)("INT13 DrivParm: head count zero!");
 		else tmpheads--;	// head count -> max head
 		reg_ch = (Bit8u)(tmpcyl & 0xff);
@@ -519,7 +536,7 @@ static Bitu INT13_DiskHandler(void) {
 			}
 			Bit32u tmpheads, tmpcyl, tmpsect, tmpsize;
 			imageDiskList[drivenum]->Get_Geometry(&tmpheads, &tmpcyl, &tmpsect, &tmpsize);
-			Bit64u largesize = tmpheads*tmpcyl*tmpsect*tmpsize;
+			Bit64u largesize = (Bit64u)tmpheads*tmpcyl*tmpsect*tmpsize;
 			largesize/=512;
 			Bit32u ts = static_cast<Bit32u>(largesize);
 			reg_ah = (drivenum <2)?1:3; //With 2 for floppy MSDOS starts calling int 13 ah 16
