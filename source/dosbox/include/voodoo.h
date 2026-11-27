@@ -35,6 +35,7 @@ static_assert( VOODOO_LFB_ALIGNMASK == 0xFF000000ul, "Voodoo LFB error" );
 
 #define VOODOO_EMU_TYPE_OFF		0
 #define VOODOO_EMU_TYPE_SOFTWARE	1
+#define VOODOO_EMU_TYPE_ACCELERATED	2
 
 
 void VOODOO_PCI_InitEnable(Bitu val);

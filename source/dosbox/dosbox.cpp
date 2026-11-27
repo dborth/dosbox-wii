@@ -525,11 +525,19 @@ void DOSBOX_Init(void) {
 
 
 #if defined(PCI_FUNCTIONALITY_ENABLED)
+#if defined(__WIIU__)
+	const char* voodoo_types[] = { "false", "software", "opengl", 0 };
+#else
 	const char* voodoo_types[] = { "false", "software", 0 };
+#endif
 	secprop=control->AddSection_prop("voodoo",&VOODOO_Init,false);
 	Pstring = secprop->Add_string("voodoo_card",Property::Changeable::OnlyAtStart,"false");
 	Pstring->Set_values(voodoo_types);
+#if defined(__WIIU__)
+	Pstring->Set_help("3dfx Voodoo emulation: false, software or opengl (rendered by the GPU).");
+#else
 	Pstring->Set_help("3dfx Voodoo emulation: false or software.");
+#endif
 	Pbool = secprop->Add_bool("voodoo_maxmem",Property::Changeable::OnlyAtStart,true);
 	Pbool->Set_help("Use the maximum Voodoo memory (two texture units).");
 #endif

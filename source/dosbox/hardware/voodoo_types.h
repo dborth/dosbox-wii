@@ -287,7 +287,7 @@ enum endianness_t
 	ENDIANNESS_LITTLE,
 	ENDIANNESS_BIG
 };
-#if defined(WORDS_BIGENDIAN) || defined(GEKKO)
+#if defined(WORDS_BIGENDIAN) || defined(__WIIU__) || defined(GEKKO)
 const endianness_t ENDIANNESS_NATIVE = ENDIANNESS_BIG;
 #else
 const endianness_t ENDIANNESS_NATIVE = ENDIANNESS_LITTLE;

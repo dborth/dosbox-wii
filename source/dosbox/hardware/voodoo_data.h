@@ -606,6 +606,9 @@ struct _tmu_state
 
 	rgb_t				palette[256];			/* palette lookup table */
 	rgb_t				palettea[256];			/* palette+alpha lookup table */
+
+	UINT32				texDirtySeq;
+	UINT32				texPageEpoch[1024];
 };
 
 
@@ -682,6 +685,7 @@ struct _fbi_state
 	UINT8				fogblend[64];			/* 64-entry fog table */
 	UINT8				fogdelta[64];			/* 64-entry fog table */
 	UINT8				fogdelta_mask;			/* mask for fog delta (0xff for V1, 0xfc for V2) */
+	UINT32				fogGen;
 
 //	rgb_t				clut[512];				/* clut gamma data */
 };
@@ -1708,9 +1712,6 @@ while (0)
  *
  *************************************/
 
-#define DIAG_EXACT_OOW(ITERW)
-
-
 #define TEXTURE_PIPELINE(TT, XX, DITHER4, TEXMODE, COTHER, LOOKUP, LODBASE, ITERS, ITERT, ITERW, RESULT) \
 do																				\
 {																				\
@@ -1726,7 +1727,6 @@ do																				\
 	if (TEXMODE_ENABLE_PERSPECTIVE(TEXMODE))									\
 	{																			\
 		oow = fast_reciplog((ITERW), &lod);										\
-		DIAG_EXACT_OOW(ITERW)												\
 		s = (INT32)((oow * (ITERS)) >> 29);										\
 		t = (INT32)((oow * (ITERT)) >> 29);										\
 		lod += (LODBASE);														\
@@ -2217,18 +2217,12 @@ do																				\
 	/* perform alpha blending */												\
 	APPLY_ALPHA_BLEND(FBZMODE, ALPHAMODE, XX, DITHER, r, g, b, a);
 
-
-#define __auxwatch_call(VV, XX, DEPTHROW, FBZMODE)	((void)0)
-
-#define __colw_snap(D)	((void)0)
-
 #define PIXEL_PIPELINE_FINISH(VV, DITHER_LOOKUP, XX, dest, depth, FBZMODE)		\
 																				\
 	/* write to framebuffer */													\
 	if (FBZMODE_RGB_BUFFER_MASK(FBZMODE))										\
 	{																			\
 		/* apply dithering */													\
-		__colw_snap(dest[XX]);											\
 		APPLY_DITHER(FBZMODE, XX, DITHER_LOOKUP, r, g, b);						\
 		dest[XX] = (UINT16)((r << 11) | (g << 5) | b);							\
 	}																			\
@@ -2240,10 +2234,7 @@ do																				\
 			depth[XX] = (UINT16)depthval;										\
 		else																	\
 			depth[XX] = (UINT16)a;												\
-	}																			\
-			\
-	if (depth && FBZMODE_AUX_BUFFER_MASK(FBZMODE))						\
-		__auxwatch_call(VV, XX, depth, FBZMODE)
+	}
 
 #define PIXEL_PIPELINE_END(STATS)												\
 																				\

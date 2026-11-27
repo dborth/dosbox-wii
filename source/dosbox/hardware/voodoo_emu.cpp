@@ -81,16 +81,13 @@ iterated W    = 18.32 [48 bits]
 
 #include "voodoo_compat.h"
 #include "voodoo_emu.h"
-#define VC_TRI(call) call
-#define TC_PRE_T(v) do {} while (0)
-#define TC_PRE_ADD(a) do {} while (0)
+#include "voodoo_opengl.h"
 #include "voodoo_interface.h"
 #include "cpu.h"
 #include "regs.h"
 
 #include "voodoo_def.h"
-
-
+#include "voodoo_regstage.h"
 
 voodoo_state *v;
 
@@ -134,8 +131,6 @@ static raster_info *find_rasterizer(voodoo_state *v, int texcount);
 
 /* generic rasterizers */
 static void raster_fastfill(void *dest, INT32 scanline, const poly_extent *extent, const void *extradata);
-
-
 
 /***************************************************************************
     RASTERIZER MANAGEMENT
@@ -215,6 +210,26 @@ void raster_generic(UINT32 TMUS, UINT32 TEXMODE0, UINT32 TEXMODE1, void *destbas
 	dest = (UINT16 *)destbase + scry * v->fbi.rowpixels;
 	depth = (v->fbi.auxoffs != (UINT32)(~0)) ? ((UINT16 *)(v->fbi.ram + v->fbi.auxoffs) + scry * v->fbi.rowpixels) : NULL;
 
+#ifdef __WIIU__
+	{
+		UINT32 rowpix = (UINT32)scry * v->fbi.rowpixels;
+		UINT32 rgbmax = (UINT32)(((UINT8 *)v->fbi.ram + v->fbi.mask + 1)
+		                         - (UINT8 *)destbase) / 2;
+		UINT32 lim = rgbmax;
+		if (depth) {
+			UINT32 auxmax = (v->fbi.mask + 1 - v->fbi.auxoffs) / 2;
+			if (auxmax < lim) lim = auxmax;
+		}
+		if (rowpix >= lim)
+			return;
+		if ((INT64)rowpix + stopx > (INT64)lim)
+			stopx = (INT32)(lim - rowpix);
+		if (startx < 0)
+			startx = 0;
+		if (stopx <= startx)
+			return;
+	}
+#endif
 
 	/* compute the starting parameters */
 	dx = startx - (extra->ax >> 4);
@@ -549,7 +564,6 @@ void raster_generic_2tmu(void *destbase, INT32 y, const poly_extent *extent, con
  *
  *************************************/
 
-
 void init_fbi(voodoo_state *v, fbi_state *f, int fbmem)
 {
 	if (fbmem <= 1) E_Exit("VOODOO: invalid frame buffer memory size requested");
@@ -647,6 +661,8 @@ void init_tmu(voodoo_state *v, tmu_state *t, voodoo_reg *reg, int tmem)
 	t->reg = reg;
 	t->regdirty = true;
 	t->bilinear_mask = (v->type >= VOODOO_2) ? 0xff : 0xf0;
+	t->texDirtySeq = 0;
+	memset(t->texPageEpoch, 0, sizeof(t->texPageEpoch));
 
 	/* mark the NCC tables dirty and configure their registers */
 	t->ncc[0].dirty = t->ncc[1].dirty = true;
@@ -699,7 +715,10 @@ void voodoo_swap_buffers(voodoo_state *v)
 	/* keep a history of swap intervals */
 	v->reg[fbiSwapHistory].u = (v->reg[fbiSwapHistory].u << 4);
 
-
+#ifdef __WIIU__
+	voodoo_lfb_direct_swap_begin();
+	voodoo_lfb_direct_sync();
+#endif
 
 	if (v->type < VOODOO_2 || !v->fbi.vblank_dont_swap)
 	{
@@ -715,6 +734,10 @@ void voodoo_swap_buffers(voodoo_state *v)
 		}
 	}
 
+	if (v->ogl && v->active) {
+		voodoo_ogl_swap_buffer();
+		return;
+	}
 }
 
 
@@ -924,6 +947,21 @@ void ncc_table_write(ncc_table *n, UINT32 regnum, UINT32 data)
 void ncc_table_update(ncc_table *n)
 {
 	int r, g, b, i;
+#ifdef __WIIU__
+	{
+		static UINT32 s_nccExpRegs[2][2][12];
+		static bool   s_nccExpValid[2][2];
+		const int ti = (n == &v->tmu[1].ncc[0] || n == &v->tmu[1].ncc[1]) ? 1 : 0;
+		const int ki = (n == &v->tmu[ti].ncc[1]) ? 1 : 0;
+		if (s_nccExpValid[ti][ki] &&
+		    !memcmp(&n->reg[0], s_nccExpRegs[ti][ki], sizeof(s_nccExpRegs[ti][ki]))) {
+			n->dirty = false;
+			return;
+		}
+		memcpy(s_nccExpRegs[ti][ki], &n->reg[0], sizeof(s_nccExpRegs[ti][ki]));
+		s_nccExpValid[ti][ki] = true;
+	}
+#endif
 
 	/* generate all 256 possibilities */
 	for (i = 0; i < 256; i++)
@@ -1307,7 +1345,6 @@ static void update_statistics(voodoo_state *v, bool accumulate)
  *
  *************************************/
 
-
 void register_w(UINT32 offset, UINT32 data) {
 	//voodoo_reg reg; UNUSED
 	UINT32 regnum  = (offset) & 0xff;
@@ -1328,7 +1365,13 @@ void register_w(UINT32 offset, UINT32 data) {
 	else
 		regnum = offset & 0xff;
 
-
+#ifdef __WIIU__
+	if ((regnum == lfbMode ||
+	    (regnum >= fbiInit0 && regnum <= fbiInit7) ||
+	    regnum == videoDimensions) &&
+	    v->reg[regnum].u != data)
+		voodoo_lfb_direct_fold_dirty_now();
+#endif
 
 	/* first make sure this register is readable */
 	if (!(v->regaccess[regnum] & REGISTER_WRITE))
@@ -1337,7 +1380,6 @@ void register_w(UINT32 offset, UINT32 data) {
 		else LOG(LOG_VOODOO,LOG_WARN)("VOODOO.ERROR:Invalid attempt to write #%x\n", regnum);
 		return;
 	}
-
 
 	/* switch off the register */
 	switch (regnum)
@@ -1593,7 +1635,14 @@ void register_w(UINT32 offset, UINT32 data) {
 			if (v->type < VOODOO_2)
 				data &= 0x001fffff;
 			if (chips & 1) {
-				v->reg[fbzMode].u = data;
+				if (v->ogl && v->active && (FBZMODE_Y_ORIGIN(v->reg[fbzMode].u)!=FBZMODE_Y_ORIGIN(data))) {
+					v->reg[fbzMode].u = data;
+					CPU_Core_Dyn_X86_SaveDHFPUState();
+					voodoo_ogl_set_window(v);
+					CPU_Core_Dyn_X86_RestoreDHFPUState();
+				} else {
+					v->reg[fbzMode].u = data;
+				}
 			}
 			break;
 
@@ -1606,13 +1655,13 @@ void register_w(UINT32 offset, UINT32 data) {
 		/* triangle drawing */
 		case triangleCMD:
 			CPU_Core_Dyn_X86_SaveDHFPUState();
-			VC_TRI(triangle(v));
+			triangle(v);
 			CPU_Core_Dyn_X86_RestoreDHFPUState();
 			break;
 
 		case ftriangleCMD:
 			CPU_Core_Dyn_X86_SaveDHFPUState();
-			VC_TRI(triangle(v));
+			triangle(v);
 			CPU_Core_Dyn_X86_RestoreDHFPUState();
 			break;
 
@@ -1626,7 +1675,7 @@ void register_w(UINT32 offset, UINT32 data) {
 		case sDrawTriCMD:
 //			E_Exit("draw tri");
 			CPU_Core_Dyn_X86_SaveDHFPUState();
-			VC_TRI(draw_triangle(v));
+			draw_triangle(v);
 			CPU_Core_Dyn_X86_RestoreDHFPUState();
 			break;
 
@@ -1751,6 +1800,8 @@ void register_w(UINT32 offset, UINT32 data) {
 					if ((v->fbi.width != new_width) || (v->fbi.height != new_height)) {
 						v->fbi.width = new_width;
 						v->fbi.height = new_height;
+						if (v->ogl && v->active)
+							voodoo_ogl_set_window(v);
 					}
 
 					/* recompute the time of VBLANK */
@@ -1770,11 +1821,6 @@ void register_w(UINT32 offset, UINT32 data) {
 		case fbiInit0:
 			if ((chips & 1) && INITEN_ENABLE_HW_INIT(v->pci.init_enable))
 			{
-				LOG_MSG("VOODOO: fbiInit0 wr %08x pthru=%d greset=%d eip=%04x:%08x",
-					(unsigned)data,
-					FBIINIT0_VGA_PASSTHRU(data) ? 1 : 0,
-					FBIINIT0_GRAPHICS_RESET(data) ? 1 : 0,
-					(unsigned)SegValue(cs), (unsigned)reg_eip);
 				CPU_Core_Dyn_X86_SaveDHFPUState();
 				Voodoo_Output_Enable(FBIINIT0_VGA_PASSTHRU(data));
 				v->reg[fbiInit0].u = data;
@@ -1783,9 +1829,6 @@ void register_w(UINT32 offset, UINT32 data) {
 				recompute_video_memory(v);
 				CPU_Core_Dyn_X86_RestoreDHFPUState();
 			}
-			else if (chips & 1)
-				LOG_MSG("VOODOO: fbiInit0 wr %08x IGNORED (initen=%x)",
-					(unsigned)data, (unsigned)v->pci.init_enable);
 			break;
 
 		/* fbiInit5-7 are Voodoo 2-only; ignore them on anything else */
@@ -1890,6 +1933,7 @@ void register_w(UINT32 offset, UINT32 data) {
 				v->fbi.fogblend[base + 0] = (data >> 8) & 0xff;
 				v->fbi.fogdelta[base + 1] = (data >> 16) & 0xff;
 				v->fbi.fogblend[base + 1] = (data >> 24) & 0xff;
+				v->fbi.fogGen++;
 			}
 			break;
 
@@ -1955,8 +1999,81 @@ default_case:
  *
  *************************************/
 
+static void gx2_lfb_dither(UINT32 fbzm, int x,
+                           const UINT8 *dith_lookup,
+                           int *r, int *g, int *b) {
+    if (FBZMODE_ENABLE_DITHERING(fbzm)) {
+        const UINT8 *dith = &dith_lookup[(x & 3) << 1];
+        const int r5 = dith[(*r << 3) + 0];
+        const int g6 = dith[(*g << 3) + 1];
+        const int b5 = dith[(*b << 3) + 0];
+        *r = (r5 << 3) | (r5 >> 2);
+        *g = (g6 << 2) | (g6 >> 4);
+        *b = (b5 << 3) | (b5 >> 2);
+    }
+}
+
+#ifdef __WIIU__
+const UINT8 *voodoo_dither_lookup(UINT32 fbzm, int y) {
+    DECLARE_DITHER_POINTERS_;
+    COMPUTE_DITHER_POINTERS_(fbzm, (UINT32)y,,);
+    return dither_lookup;
+}
+#endif
+
 void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 	LOG(LOG_VOODOO,LOG_WARN)("V3D:WR LFB offset %X value %08X", offset, data);
+#ifdef __WIIU__
+	{
+		const UINT32 lfm = v->reg[lfbMode].u;
+		if (v->ogl && v->active &&
+		    (mem_mask == 0xffffffffu || mem_mask == 0xffffu ||
+		     mem_mask == 0xffff0000u) &&
+		    !LFBMODE_BYTE_SWIZZLE_WRITES(lfm) &&
+		    !LFBMODE_WORD_SWAP_WRITES(lfm) &&
+		    !LFBMODE_ENABLE_PIXEL_PIPELINE(lfm) &&
+		    LFBMODE_WRITE_FORMAT(lfm) == 0 &&
+		    !(LFBMODE_RGBA_LANES(lfm) & 1) &&
+		    LFBMODE_WRITE_BUFFER_SELECT(lfm) < 2)
+		{
+			DECLARE_DITHER_POINTERS_;
+			const UINT32 po = offset << 1;
+			int x = po & 0x3ff;
+			const int y = (po >> 10) & 0x3ff;
+			int scry = y;
+			if (LFBMODE_Y_ORIGIN(lfm))
+				scry = (v->fbi.yorigin - y) & 0x3ff;
+			const int destbuf = LFBMODE_WRITE_BUFFER_SELECT(lfm);
+			voodoo_ogl_lfb_target(destbuf);
+			COMPUTE_DITHER_POINTERS_(v->reg[fbzMode].u, y,,);
+			const UINT32 fbzm = v->reg[fbzMode].u;
+			if (mem_mask != 0xffffffffu) {
+				const int px = (mem_mask == 0xffffu) ? x : x + 1;
+				const UINT32 dval = (mem_mask == 0xffffu) ? data : (data >> 16);
+				int sr, sg, sb;
+				EXTRACT_565_TO_888(dval, sr, sg, sb);
+				int gr = sr, gg = sg, gb = sb;
+				gx2_lfb_dither(fbzm, px, dither_lookup, &gr, &gg, &gb);
+				voodoo_ogl_draw_pixel(px, scry, true, false,
+				                      gr, gg, gb, 0);
+				v->reg[fbiPixelsOut].u += 1;
+				return;
+			}
+			int sr0, sg0, sb0, sr1, sg1, sb1;
+			EXTRACT_565_TO_888(data, sr0, sg0, sb0);
+			EXTRACT_565_TO_888(data >> 16, sr1, sg1, sb1);
+			{
+				int gr0 = sr0, gg0 = sg0, gb0 = sb0;
+				int gr1 = sr1, gg1 = sg1, gb1 = sb1;
+				gx2_lfb_dither(fbzm, x, dither_lookup, &gr0, &gg0, &gb0);
+				gx2_lfb_dither(fbzm, x + 1, dither_lookup, &gr1, &gg1, &gb1);
+				voodoo_ogl_draw_pixels2(x, scry, gr0, gg0, gb0, gr1, gg1, gb1);
+			}
+			v->reg[fbiPixelsOut].u += 2;
+			return;
+		}
+	}
+#endif
 	UINT16 *dest, *depth;
 	UINT32 destmax, depthmax;
 
@@ -2185,6 +2302,8 @@ void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 	depth = (UINT16 *)(v->fbi.ram + v->fbi.auxoffs);
 	depthmax = (v->fbi.mask + 1 - v->fbi.auxoffs) / 2;
 
+	if (v->ogl) voodoo_ogl_lfb_target(destbuf);
+
 	/* simple case: no pipeline */
 	if (!LFBMODE_ENABLE_PIXEL_PIPELINE(v->reg[lfbMode].u))
 	{
@@ -2213,24 +2332,52 @@ void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 				bool has_rgb = (mask & LFB_RGB_PRESENT) > 0;
 				bool has_alpha = ((mask & LFB_ALPHA_PRESENT) > 0) && (FBZMODE_ENABLE_ALPHA_PLANES(v->reg[fbzMode].u) > 0);
 				bool has_depth = ((mask & (LFB_DEPTH_PRESENT | LFB_DEPTH_PRESENT_MSW)) && !FBZMODE_ENABLE_ALPHA_PLANES(v->reg[fbzMode].u));
-				/* write to the RGB buffer */
-				if (has_rgb && bufoffs < destmax)
-				{
-					/* apply dithering and write to the screen */
-					APPLY_DITHER(v->reg[fbzMode].u, x, dither_lookup, sr[pix], sg[pix], sb[pix]);
-					dest[bufoffs] = (UINT16)((sr[pix] << 11) | (sg[pix] << 5) | sb[pix]);
-				}
-
-				/* make sure we have an aux buffer to write to */
-				if (depth && bufoffs < depthmax)
-				{
-					/* write to the alpha buffer */
-					if (has_alpha)
-						depth[bufoffs] = (UINT16)sa[pix];
-
-					/* write to the depth buffer */
+				if (v->ogl && v->active) {
+					if (has_rgb || has_alpha) {
+						int gr = sr[pix], gg = sg[pix], gb = sb[pix];
+						if (has_rgb)
+							gx2_lfb_dither(v->reg[fbzMode].u, x, dither_lookup,
+							               &gr, &gg, &gb);
+						voodoo_ogl_draw_pixel(x, scry, has_rgb, has_alpha, gr, gg, gb, sa[pix]);
+					}
 					if (has_depth) {
-						depth[bufoffs] = (UINT16)sw[pix];
+						voodoo_ogl_draw_z(x, scry, sw[pix]);
+					}
+				} else {
+					/* write to the RGB buffer */
+					if (has_rgb && bufoffs < destmax)
+					{
+						/* apply dithering and write to the screen */
+						APPLY_DITHER(v->reg[fbzMode].u, x, dither_lookup, sr[pix], sg[pix], sb[pix]);
+						dest[bufoffs] = (UINT16)((sr[pix] << 11) | (sg[pix] << 5) | sb[pix]);
+#ifdef __WIIU__
+						if (v->ogl && !v->active)
+							voodoo_ogl_lfb_gapmark(
+								destbuf ? (unsigned)v->fbi.backbuf
+								        : (unsigned)v->fbi.frontbuf,
+								(unsigned)x, (unsigned)scry,
+								v->fbi.width, v->fbi.height);
+#endif
+					}
+
+					/* make sure we have an aux buffer to write to */
+					if (depth && bufoffs < depthmax)
+					{
+						/* write to the alpha buffer */
+						if (has_alpha)
+							depth[bufoffs] = (UINT16)sa[pix];
+
+						/* write to the depth buffer */
+						if (has_depth) {
+							depth[bufoffs] = (UINT16)sw[pix];
+						}
+#ifdef __WIIU__
+						if ((has_depth || has_alpha) &&
+						    v->ogl && !v->active)
+							voodoo_ogl_lfb_gapmark_depth(
+								(unsigned)x, (unsigned)scry,
+								v->fbi.width, v->fbi.height);
+#endif
 					}
 				}
 
@@ -2291,6 +2438,7 @@ void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 				}
 
 				/* pixel pipeline part 1 handles depth testing and stippling */
+				// TODO: in the v->ogl case this macro doesn't really work with depth testing
 				PIXEL_PIPELINE_BEGIN(v, x, y, v->reg[fbzColorPath].u, v->reg[fbzMode].u, iterz, iterw);
 
 				color.rgb.r = sr[pix];
@@ -2516,10 +2664,47 @@ void lfb_w(UINT32 offset, UINT32 data, UINT32 mem_mask) {
 				if (FBZCP_CCA_INVERT_OUTPUT(v->reg[fbzColorPath].u))
 					a ^= 0xff;
 
-				/* pixel pipeline part 2 handles color combine, fog, alpha, and final output */
-				PIXEL_PIPELINE_MODIFY(v, dither, dither4, x, v->reg[fbzMode].u, v->reg[fbzColorPath].u, v->reg[alphaMode].u, v->reg[fogMode].u, iterz, iterw, v->reg[zaColor]);
+				if (v->ogl && v->active) {
+					if (FBZMODE_RGB_BUFFER_MASK(v->reg[fbzMode].u)) {
+						APPLY_FOGGING(v, v->reg[fogMode].u, v->reg[fbzColorPath].u,
+						            x, dither4, r, g, b, iterz, iterw,
+						            v->reg[zaColor]);
+						gx2_lfb_dither(v->reg[fbzMode].u, x, dither_lookup,
+						               &r, &g, &b);
+						voodoo_ogl_draw_pixel_pipeline(x, scry, r, g, b);
+					}
+					if (depth && FBZMODE_AUX_BUFFER_MASK(v->reg[fbzMode].u) &&
+					    FBZMODE_ENABLE_ALPHA_PLANES(v->reg[fbzMode].u) == 0)
+						voodoo_ogl_draw_z(x, scry, depthval & 0xffff);
+				} else {
+					/* pixel pipeline part 2 handles color combine, fog, alpha, and final output */
+					PIXEL_PIPELINE_MODIFY(v, dither, dither4, x, v->reg[fbzMode].u, v->reg[fbzColorPath].u, v->reg[alphaMode].u, v->reg[fogMode].u, iterz, iterw, v->reg[zaColor]);
 
-				PIXEL_PIPELINE_FINISH(v, dither_lookup, x, dest, depth, v->reg[fbzMode].u);
+#ifdef __WIIU__
+					{
+						UINT32 pixoff = (UINT32)scry * v->fbi.rowpixels + (UINT32)x;
+						static UINT16 s_lfbScrub[1032];
+						UINT16 *wdest = (pixoff < destmax) ? dest : s_lfbScrub;
+						UINT16 *wdep  = (pixoff < depthmax) ? depth : NULL;
+						PIXEL_PIPELINE_FINISH(v, dither_lookup, x, wdest, wdep, v->reg[fbzMode].u);
+						if (v->ogl && !v->active &&
+						    wdest != s_lfbScrub &&
+						    FBZMODE_RGB_BUFFER_MASK(v->reg[fbzMode].u))
+							voodoo_ogl_lfb_gapmark(
+								destbuf ? (unsigned)v->fbi.backbuf
+								        : (unsigned)v->fbi.frontbuf,
+								(unsigned)x, (unsigned)scry,
+								v->fbi.width, v->fbi.height);
+						if (v->ogl && !v->active && wdep &&
+						    FBZMODE_AUX_BUFFER_MASK(v->reg[fbzMode].u))
+							voodoo_ogl_lfb_gapmark_depth(
+								(unsigned)x, (unsigned)scry,
+								v->fbi.width, v->fbi.height);
+					}
+#else
+					PIXEL_PIPELINE_FINISH(v, dither_lookup, x, dest, depth, v->reg[fbzMode].u);
+#endif
+				}
 
 				PIXEL_PIPELINE_END(stats);
 			}
@@ -2594,11 +2779,31 @@ INT32 texture_w(UINT32 offset, UINT32 data) {
 		dest = t->ram;
 		tbaseaddr &= t->mask;
 
-		dest[tbaseaddr + 0] = (data >> 0) & 0xff;
-		dest[tbaseaddr + 1] = (data >> 8) & 0xff;
-		dest[tbaseaddr + 2] = (data >> 16) & 0xff;
-		dest[tbaseaddr + 3] = (data >> 24) & 0xff;
+		bool changed = false;
+		if (dest[tbaseaddr + 0] != ((data >> 0) & 0xff)) {
+			dest[tbaseaddr + 0] = (data >> 0) & 0xff;
+			changed = true;
+		}
+		if (dest[tbaseaddr + 1] != ((data >> 8) & 0xff)) {
+			dest[tbaseaddr + 1] = (data >> 8) & 0xff;
+			changed = true;
+		}
+		if (dest[tbaseaddr + 2] != ((data >> 16) & 0xff)) {
+			dest[tbaseaddr + 2] = (data >> 16) & 0xff;
+			changed = true;
+		}
+		if (dest[tbaseaddr + 3] != ((data >> 24) & 0xff)) {
+			dest[tbaseaddr + 3] = (data >> 24) & 0xff;
+			changed = true;
+		}
 
+		if (changed && v->ogl && v->active) {
+			t->texDirtySeq++;
+			UINT32 pg = tbaseaddr >> 12;
+			t->texPageEpoch[pg] = t->texDirtySeq;
+			if ((tbaseaddr & 0xfff) > 0xffc && pg + 1 < 1024)
+				t->texPageEpoch[pg + 1] = t->texDirtySeq;
+		}
 	}
 
 	/* 16-bit texture case */
@@ -2629,9 +2834,23 @@ INT32 texture_w(UINT32 offset, UINT32 data) {
 		UINT32 texwByteAddr = tbaseaddr;
 		tbaseaddr >>= 1;
 
-		dest[tbaseaddr + 0] = (data >> 0) & 0xffff;
-		dest[tbaseaddr + 1] = (data >> 16) & 0xffff;
+		bool changed = false;
+		if (dest[tbaseaddr + 0] != ((data >> 0) & 0xffff)) {
+			dest[tbaseaddr + 0] = (data >> 0) & 0xffff;
+			changed = true;
+		}
+		if (dest[tbaseaddr + 1] != ((data >> 16) & 0xffff)) {
+			dest[tbaseaddr + 1] = (data >> 16) & 0xffff;
+			changed = true;
+		}
 
+		if (changed && v->ogl && v->active) {
+			t->texDirtySeq++;
+			UINT32 pg = texwByteAddr >> 12;
+			t->texPageEpoch[pg] = t->texDirtySeq;
+			if ((texwByteAddr & 0xfff) > 0xffc && pg + 1 < 1024)
+				t->texPageEpoch[pg + 1] = t->texDirtySeq;
+		}
 	}
 
 	return 0;
@@ -2648,7 +2867,6 @@ INT32 texture_w(UINT32 offset, UINT32 data) {
 UINT32 register_r(UINT32 offset)
 {
 	UINT32 regnum  = (offset) & 0xff;
-
 
 //	LOG(LOG_VOODOO,LOG_WARN)("Voodoo:read chip %x reg %x (%s)", chips, regnum<<2, voodoo_reg_name[regnum]);
 
@@ -2765,6 +2983,10 @@ UINT32 register_r(UINT32 offset)
 UINT32 lfb_r(UINT32 offset)
 {
 	LOG(LOG_VOODOO,LOG_WARN)("Voodoo:read LFB offset %X", offset);
+#ifdef __WIIU__
+	if (offset >= 0x100000u)
+		voodoo_lfb_direct_sync_off(offset - 0x100000u);
+#endif
 	UINT16 *buffer;
 	UINT32 bufmax;
 	UINT32 bufoffs;
@@ -2806,13 +3028,17 @@ UINT32 lfb_r(UINT32 offset)
 	if (LFBMODE_Y_ORIGIN(v->reg[lfbMode].u))
 		scry = (v->fbi.yorigin - y) & 0x3ff;
 
-	/* advance pointers to the proper row */
-	bufoffs = scry * v->fbi.rowpixels + x;
-	if (bufoffs >= bufmax)
-		return 0xffffffff;
+	if (v->ogl && v->active) {
+		data = voodoo_ogl_read_pixel(x, scry);
+	} else {
+		/* advance pointers to the proper row */
+		bufoffs = scry * v->fbi.rowpixels + x;
+		if (bufoffs >= bufmax)
+			return 0xffffffff;
 
-	/* compute the data */
-	data = buffer[bufoffs + 0] | (buffer[bufoffs + 1] << 16);
+		/* compute the data */
+		data = buffer[bufoffs + 0] | (buffer[bufoffs + 1] << 16);
+	}
 
 	/* word swapping */
 	if (LFBMODE_WORD_SWAP_READS(v->reg[lfbMode].u))
@@ -2827,12 +3053,181 @@ UINT32 lfb_r(UINT32 offset)
 }
 
 
+#ifdef __WIIU__
+static INLINE bool regw_fparam(UINT32 offset, UINT32 data)
+{
+	UINT32 rn = offset & 0xff;
+	if ((offset & 0x800c0) == 0x80000 && v->alt_regmap)
+		rn = register_alias_map[offset & 0x3f];
+	if (rn < fvertexAx || rn > fdWdY)
+		return false;
+	UINT32 chips = (offset >> 8) & 0xf;
+	if (!chips) chips = 0xf;
+	chips &= v->chipmask;
+	switch (rn) {
+	case fvertexAx: case fvertexAy: case fvertexBx:
+	case fvertexBy: case fvertexCx: case fvertexCy:
+		if (chips & 1)
+			(&v->fbi.ax)[rn - fvertexAx] =
+				(INT16)(float_to_int32(data, 4) & 0xffff);
+		break;
+	case fstartR: case fstartG: case fstartB:
+		if (chips & 1)
+			(&v->fbi.startr)[rn - fstartR] =
+				(INT32)(float_to_int32(data, 12) << 8) >> 8;
+		break;
+	case fstartZ:
+		if (chips & 1) v->fbi.startz = (INT32)float_to_int32(data, 12);
+		break;
+	case fstartA:
+		if (chips & 1)
+			v->fbi.starta = (INT32)(float_to_int32(data, 12) << 8) >> 8;
+		break;
+	case fstartS: case fstartT: {
+		INT64 d64 = float_to_int64(data, 32);
+		if (chips & 2) (&v->tmu[0].starts)[rn - fstartS] = d64;
+		if (chips & 4) (&v->tmu[1].starts)[rn - fstartS] = d64;
+		break;
+	}
+	case fstartW: {
+		INT64 d64 = float_to_int64(data, 32);
+		if (chips & 1) v->fbi.startw = d64;
+		if (chips & 2) v->tmu[0].startw = d64;
+		if (chips & 4) v->tmu[1].startw = d64;
+		break;
+	}
+	case fdRdX: case fdGdX: case fdBdX: case fdAdX:
+		if (chips & 1)
+			(&v->fbi.drdx)[rn - fdRdX - (rn > fdZdX)] =
+				(INT32)(float_to_int32(data, 12) << 8) >> 8;
+		break;
+	case fdZdX:
+		if (chips & 1) v->fbi.dzdx = (INT32)float_to_int32(data, 12);
+		break;
+	case fdSdX: case fdTdX: {
+		INT64 d64 = float_to_int64(data, 32);
+		if (chips & 2) (&v->tmu[0].dsdx)[rn - fdSdX] = d64;
+		if (chips & 4) (&v->tmu[1].dsdx)[rn - fdSdX] = d64;
+		break;
+	}
+	case fdSdY: case fdTdY: {
+		INT64 d64 = float_to_int64(data, 32);
+		if (chips & 2) (&v->tmu[0].dsdy)[rn - fdSdY] = d64;
+		if (chips & 4) (&v->tmu[1].dsdy)[rn - fdSdY] = d64;
+		break;
+	}
+	case fdWdX: {
+		INT64 d64 = float_to_int64(data, 32);
+		if (chips & 1) v->fbi.dwdx = d64;
+		if (chips & 2) v->tmu[0].dwdx = d64;
+		if (chips & 4) v->tmu[1].dwdx = d64;
+		break;
+	}
+	case fdWdY: {
+		INT64 d64 = float_to_int64(data, 32);
+		if (chips & 1) v->fbi.dwdy = d64;
+		if (chips & 2) v->tmu[0].dwdy = d64;
+		if (chips & 4) v->tmu[1].dwdy = d64;
+		break;
+	}
+	case fdRdY: case fdGdY: case fdBdY: case fdAdY:
+		if (chips & 1)
+			(&v->fbi.drdy)[rn - fdRdY - (rn > fdZdY)] =
+				(INT32)(float_to_int32(data, 12) << 8) >> 8;
+		break;
+	case fdZdY:
+		if (chips & 1) v->fbi.dzdy = (INT32)float_to_int32(data, 12);
+		break;
+	default:
+		return false;
+	}
+	return true;
+}
 
+bool voodoo_w_compact(UINT32 offset, UINT32 data) {
+	const UINT32 rn = offset & 0xff;
+	if (rn >= nccTable && rn < nccTable + 24) {
+		UINT32 chips = (offset >> 8) & 0xf;
+		if (!chips) chips = 0xf;
+		chips &= v->chipmask;
+		const UINT32 sub = rn - nccTable;
+		if (sub < 12) {
+			if (chips & 2) ncc_table_write(&v->tmu[0].ncc[0], sub, data);
+			if (chips & 4) ncc_table_write(&v->tmu[1].ncc[0], sub, data);
+		} else {
+			if (chips & 2) ncc_table_write(&v->tmu[0].ncc[1], sub - 12, data);
+			if (chips & 4) ncc_table_write(&v->tmu[1].ncc[1], sub - 12, data);
+		}
+		return true;
+	}
+	if (regw_fparam(offset, data)) {
+		return true;
+	}
+	return false;
+}
+#endif
 
+#ifdef __WIIU__
+static UINT32 s_regStage[4096];
+static UINT16 s_regStageList[4096];
+static unsigned int s_regStageListN;
+static Bit8u  s_regStageDirty[4096];
+static bool s_regStageBusy;
+
+static_assert(VOODOO_REGSTAGE_NCC_IQ_LO == nccTable + 4,
+              "regstage palette-program bound must track nccTable");
+
+bool voodoo_regstage_try(UINT32 off, Bit32u val) {
+	if (off >= 0x80000u) return false;
+	const UINT32 c = off & 0xfffu;
+	if (!voodoo_regstage_storable(c, (uint32_t)val)) return false;
+	s_regStage[c] = val;
+	if (!s_regStageDirty[c]) {
+		s_regStageDirty[c] = 1;
+		s_regStageList[s_regStageListN++] = (UINT16)c;
+	}
+	return true;
+}
+
+void voodoo_regstage_drain(void) {
+	if (s_regStageBusy || !s_regStageListN) return;
+	s_regStageBusy = true;
+	const unsigned int n = s_regStageListN;
+	s_regStageListN = 0;
+	for (unsigned i = 0; i < n; i++) {
+		const UINT32 c = s_regStageList[i];
+		s_regStageDirty[c] = 0;
+		voodoo_w(c, s_regStage[c], 0xffffffffu);
+	}
+	s_regStageBusy = false;
+}
+#endif
 
 void voodoo_w(UINT32 offset, UINT32 data, UINT32 mask) {
+#ifdef __WIIU__
+	voodoo_regstage_drain();
+#endif
 	if ((offset & (0xc00000/4)) == 0) {
+#ifdef __WIIU__
+		const UINT32 rn = offset & 0xff;
+		if (rn >= nccTable && rn < nccTable + 24) {
+			UINT32 chips = (offset >> 8) & 0xf;
+			if (!chips) chips = 0xf;
+			chips &= v->chipmask;
+			const UINT32 sub = rn - nccTable;
+			if (sub < 12) {
+				if (chips & 2) ncc_table_write(&v->tmu[0].ncc[0], sub, data);
+				if (chips & 4) ncc_table_write(&v->tmu[1].ncc[0], sub, data);
+			} else {
+				if (chips & 2) ncc_table_write(&v->tmu[0].ncc[1], sub - 12, data);
+				if (chips & 4) ncc_table_write(&v->tmu[1].ncc[1], sub - 12, data);
+			}
+		} else if (!regw_fparam(offset, data)) {
+			register_w(offset, data);
+		}
+#else
 		register_w(offset, data);
+#endif
 	} else if ((offset & (0x800000/4)) == 0) {
 		lfb_w(offset, data, mask);
 	} else {
@@ -2841,6 +3236,9 @@ void voodoo_w(UINT32 offset, UINT32 data, UINT32 mask) {
 }
 
 UINT32 voodoo_r(UINT32 offset) {
+#ifdef __WIIU__
+	voodoo_regstage_drain();
+#endif
 	if ((offset & (0xc00000/4)) == 0)
 		return register_r(offset);
 	else if ((offset & (0x800000/4)) == 0)
@@ -3029,6 +3427,9 @@ void voodoo_init(int type) {
 
 void voodoo_shutdown() {
 	if (v==NULL) return;
+	if (v->ogl)
+		voodoo_ogl_shutdown();
+
 	{
 		free(v->fbi.ram);
 		if (v->tmu[0].ram != NULL) {
@@ -3116,17 +3517,33 @@ void fastfill(voodoo_state *v)
 
 	poly_extra_data *extra = new poly_extra_data;
 
+	if (v->ogl && v->active) {
+		voodoo_ogl_fastfill();
+	} else {
+#ifdef __WIIU__
+		if (v->ogl && FBZMODE_AUX_BUFFER_MASK(v->reg[fbzMode].u)) {
+			unsigned y0 = (unsigned)sy, y1 = (unsigned)ey;
+			if (FBZMODE_Y_ORIGIN(v->reg[fbzMode].u)) {
+				unsigned a = ((unsigned)v->fbi.yorigin - (unsigned)(ey - 1)) & 0x3ff;
+				unsigned b = ((unsigned)v->fbi.yorigin - (unsigned)sy) & 0x3ff;
+				y0 = a < b ? a : b;
+				y1 = (a < b ? b : a) + 1;
+			}
+			voodoo_ogl_lfb_gapmark_depth_rect(
+				(unsigned)sx, y0, (unsigned)ex, y1,
+				v->fbi.width, v->fbi.height);
+		}
+#endif
+		/* iterate over blocks of extents */
+		for (y = sy; y < ey; y += ARRAY_LENGTH(extents))
+		{
+			int count = MIN(ey - y, ARRAY_LENGTH(extents));
 
+			extra->state = v;
+			memcpy(extra->dither, dithermatrix, sizeof(extra->dither));
 
-	/* iterate over blocks of extents */
-	for (y = sy; y < ey; y += ARRAY_LENGTH(extents))
-	{
-		int count = MIN(ey - y, ARRAY_LENGTH(extents));
-
-		extra->state = v;
-		memcpy(extra->dither, dithermatrix, sizeof(extra->dither));
-
-		poly_render_triangle_custom(drawbuf, y, count, extents, extra);
+			poly_render_triangle_custom(drawbuf, y, count, extents, extra);
+		}
 	}
 	delete extra;
 }
@@ -3166,7 +3583,6 @@ void triangle(voodoo_state *v)
 			texcount = 2;
 	}
 
-	/* determine the draw buffer */
 	destbuf = FBZMODE_DRAW_BUFFER(v->reg[fbzMode].u);
 	switch (destbuf)
 	{
@@ -3186,7 +3602,7 @@ void triangle(voodoo_state *v)
 
 	/* perform subpixel adjustments */
 	// ????????
-	if (doAdjust)
+	if (!v->ogl && doAdjust)
 //	if (FBZCP_CCA_SUBPIXEL_ADJUST(v->reg[fbzColorPath].u))
 	{
 		INT32 dx = 8 - (v->fbi.ax & 15);
@@ -3422,15 +3838,19 @@ static void setup_and_draw_triangle(voodoo_state *v)
     setup and create the work item
 -------------------------------------------------*/
 
-
 void triangle_create_work_item(voodoo_state *v, UINT16 *drawbuf, int texcount)
 {
-	TC_PRE_T(tcp0);
+#ifdef __WIIU__
+#endif
+	const bool accel = (v->ogl && v->active);
 
 	static poly_extra_data s_reuse_extra;
 	poly_extra_data *extra = &s_reuse_extra;
 
-	raster_info *info = find_rasterizer(v, texcount);
+	raster_info *info = NULL;
+	if (!accel) {
+		info = find_rasterizer(v, texcount);
+	}
 	poly_vertex vert[3];
 
 	/* fill in the vertex data */
@@ -3507,11 +3927,27 @@ void triangle_create_work_item(voodoo_state *v, UINT16 *drawbuf, int texcount)
 
 	if (info) info->polys++;
 
+	if (v->ogl && v->active) {
+		for (int _t = 0; _t < MAX_TMU; _t++) {
+			if (pal_dirty[_t]) {
+				voodoo_ogl_invalidate_paltex(_t);
+				pal_dirty[_t] = false;
+			}
+			{
+				int _m = (ncc_dirty[_t][0] ? 1 : 0) |
+				         (ncc_dirty[_t][1] ? 2 : 0);
+				if (_m) {
+					voodoo_ogl_invalidate_ncc(_t, _m);
+					ncc_dirty[_t][0] = ncc_dirty[_t][1] = false;
+				}
+			}
+		}
+	}
 
-
-	TC_PRE_ADD(tcp0);
-	poly_render_triangle(drawbuf, info->callback, &vert[0], &vert[1], &vert[2], extra);
-
+	if (accel)
+		voodoo_ogl_draw_triangle(extra);
+	else
+		poly_render_triangle(drawbuf, info->callback, &vert[0], &vert[1], &vert[2], extra);
 }
 
 /***************************************************************************
@@ -3674,12 +4110,37 @@ void voodoo_vblank_flush(void) {
 	v->fbi.vblank_flush_pending=false;
 }
 
+void voodoo_display_refresh(void) {
+	if (v->ogl)
+		voodoo_ogl_display_refresh();
+}
 
 void voodoo_leave(void) {
+	if (v->ogl) {
+#ifdef __WIIU__
+		Voodoo_LfbDirectUninstall();
+#endif
+		voodoo_ogl_shutdown();
+	}
 	v->active = false;
 }
 
 void voodoo_activate(void) {
 	v->active = true;
+
+	if (v->ogl) {
+		if (voodoo_ogl_init(v)) {
+			voodoo_ogl_clear();
+#ifdef __WIIU__
+			Voodoo_LfbDirectInstall();
+#endif
+		} else {
+			v->ogl = false;
+			LOG_MSG("VOODOO: acceleration disabled");
+#ifdef __WIIU__
+			Voodoo_LfbDirectUninstall();
+#endif
+		}
+	}
 }
 

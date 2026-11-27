@@ -11,9 +11,13 @@
 
 #include <stdint.h>
 #include <gx2/sampler.h>
+#include <gx2/surface.h>
 #include <gx2/texture.h>
 #include "../EmulatorVideoDriver.h"
+#include "../EmulatorVideoLayout.h"
 #include "WutVideoDriver.h"
+
+typedef void (*WutFrameDrawFn)(GX2ColorBuffer* target, const VideoRect& rect, void* userdata);
 
 class WutEmulatorVideo : public EmulatorVideoDriver
 {
@@ -28,6 +32,8 @@ class WutEmulatorVideo : public EmulatorVideoDriver
 		void presentChangedFrame(const uint16_t* pixels, int width, int height, int pitch, const uint8_t* changedLines) override;
 		bool isReadyToPresent() const override;
 		int getMaxFrameDimension() const override { return 1280; }
+		bool presentDrawnFrame(int width, int height, WutFrameDrawFn fn, void* userdata);
+		bool isDrawnFrameShown() const { return drawnFrameShown; }
 		void setPixelAspect(float scaleX, float scaleY) override;
 		EmulatorVideoCapabilities getCapabilities() const override;
 		bool getCanvasRect(float* x, float* y, float* w, float* h) override;
@@ -73,6 +79,7 @@ class WutEmulatorVideo : public EmulatorVideoDriver
 		float pixelAspectY = 1.0f;
 		void (*overlayFn)(void*) = nullptr;
 		void* overlayData = nullptr;
+		bool drawnFrameShown = false;
 		bool samplerDirty = true;
 		bool placementDirty = true;
 

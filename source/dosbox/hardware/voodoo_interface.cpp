@@ -14,11 +14,6 @@
  *  You should have received a copy of the GNU General Public License along
  *  with this program; if not, write to the Free Software Foundation, Inc.,
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
- *
- *  Adapted for DOSBox 0.74:
- *  - PageHandler signatures use Bitu (not uint8/16/32)
- *  - RENDER_SetSize call adapted for 0.74 signature (7 params)
- *  - CPU_Core_Dyn_X86_Save/RestoreDHFPUState stubbed via voodoo_compat.h
  */
 
 
@@ -43,18 +38,15 @@
 
 static voodoo_draw vdraw;
 
-
-
 Voodoo_PageHandler * voodoo_pagehandler;
 
 
 static INLINE PhysPt voodoo_lin_to_phys(PhysPt linAddr) {
+#ifdef __WIIU__
+	if (!paging.enabled) return linAddr;
+#endif
 	return PAGING_GetPhysicalAddress(linAddr);
 }
-
-
-#define VC_SCOPE(k) do {} while (0)
-#define VC_CLS(a) do {} while (0)
 
 Bitu Voodoo_PageHandler::readb(PhysPt addr) {
     (void)addr;
@@ -67,7 +59,6 @@ void Voodoo_PageHandler::writeb(PhysPt addr, Bitu val) {
 }
 
 Bitu Voodoo_PageHandler::readw(PhysPt addr) {
-	VC_SCOPE(1);
 	addr = voodoo_lin_to_phys(addr);
     if (addr & 1) {
         LOG_MSG("voodoo readw unaligned");
@@ -84,8 +75,6 @@ Bitu Voodoo_PageHandler::readw(PhysPt addr) {
 }
 
 void Voodoo_PageHandler::writew(PhysPt addr, Bitu val) {
-	VC_SCOPE(0);
-	VC_CLS(addr);
 	addr = voodoo_lin_to_phys(addr);
 	if (addr & 1u) {
         LOG_MSG("voodoo writew unaligned");
@@ -99,7 +88,6 @@ void Voodoo_PageHandler::writew(PhysPt addr, Bitu val) {
 }
 
 Bitu Voodoo_PageHandler::readd(PhysPt addr) {
-	VC_SCOPE(1);
 	addr = voodoo_lin_to_phys(addr);
 	if (!(addr & 3)) {
 		return (Bitu)voodoo_r((addr >> 2) & 0x3FFFFF);
@@ -115,13 +103,16 @@ Bitu Voodoo_PageHandler::readd(PhysPt addr) {
 	return 0xffffffff;
 }
 
-
 void Voodoo_PageHandler::writed(PhysPt addr, Bitu val) {
-	VC_SCOPE(0);
-	VC_CLS(addr);
 	addr = voodoo_lin_to_phys(addr);
 	if (!(addr & 3)) {
 		const UINT32 off = (addr >> 2) & 0x3FFFFF;
+#ifdef __WIIU__
+		if (voodoo_regstage_try(off, (Bit32u)val))
+			return;
+		if (!(off & (0xc00000/4)) && voodoo_w_compact(off, (Bit32u)val))
+			return;
+#endif
 		voodoo_w(off, (Bit32u)val, 0xffffffff);
 	} else {
 		if (!(addr & 1)) {
@@ -143,24 +134,183 @@ void Voodoo_PageHandler::writed(PhysPt addr, Bitu val) {
 	}
 }
 
+#ifdef __WIIU__
+static Voodoo_LfbPageHandler *voodoo_lfb_pagehandler;
+static Bit8u *s_lfbStage;
+static Bit8u *s_lfbSnap;
 
+static bool  s_bandProt;
+static Bit32u s_bandDirty[32];
 
+static inline unsigned lfb_band_page(Bit32u phys) {
+	if (phys < LFB_BAND_OFF) return ~0u;
+	const Bit32u off = phys - LFB_BAND_OFF;
+	return (off < LFB_BAND_SIZE) ? (off >> 12) : ~0u;
+}
 
+static bool lfb_page_clean(const UINT32 *p) {
+	const uint64_t *q = (const uint64_t *)p;
+	const uint64_t po = 0xA5A5A5A5A5A5A5A5ull;
+	for (unsigned i = 0; i < 512; i++)
+		if (q[i] != po) return false;
+	return true;
+}
 
-static uint32_t s_vtimer_fires = 0;
+bool Voodoo_LfbWriteProt(PageHandler *h, Bitu phys_page) {
+	if (!s_bandProt || h != (PageHandler *)voodoo_lfb_pagehandler)
+		return false;
+	const unsigned bp = lfb_band_page((phys_page & 0xfffu) << 12);
+	if (bp == ~0u) return false;
+	return !(s_bandDirty[bp >> 5] & (1u << (bp & 31)));
+}
 
+static void lfb_band_trap(PhysPt lin) {
+	if (!s_bandProt || !s_lfbStage) return;
+	const unsigned bp =
+		lfb_band_page(voodoo_lin_to_phys(lin) & 0xffffffu);
+	if (bp == ~0u) return;
+	s_bandDirty[bp >> 5] |= 1u << (bp & 31);
+	PAGING_TlbWriteDirect(lin, s_lfbStage + bp * 4096);
+}
+
+bool Voodoo_LfbProtArmed(void) { return s_bandProt; }
+
+unsigned Voodoo_LfbDirtyNext(unsigned bp) {
+	for (; bp < 1024; bp++)
+		if (s_bandDirty[bp >> 5] & (1u << (bp & 31))) return bp;
+	return 1024;
+}
+
+bool Voodoo_LfbPageDirty(unsigned bp) {
+	return bp < 1024 && (s_bandDirty[bp >> 5] & (1u << (bp & 31)));
+}
+
+void Voodoo_LfbDirtyClear(unsigned bp) {
+	s_bandDirty[bp >> 5] &= ~(1u << (bp & 31));
+}
+
+bool Voodoo_LfbPagePoisoned(unsigned bp) {
+	if (!s_lfbStage) return true;
+	return lfb_page_clean((const UINT32 *)(s_lfbStage + bp * 4096));
+}
+
+void Voodoo_LfbProtBoundary(void) {
+	if (!voodoo_lfb_pagehandler || !s_lfbStage) return;
+	if (!s_bandProt) {
+		for (unsigned bp = 0; bp < 1024; bp++) {
+			if (lfb_page_clean((const UINT32 *)(s_lfbStage + bp * 4096)))
+				s_bandDirty[bp >> 5] &= ~(1u << (bp & 31));
+			else
+				s_bandDirty[bp >> 5] |= 1u << (bp & 31);
+		}
+		s_bandProt = true;
+	}
+	PAGING_ReprotectWrites((PageHandler *)voodoo_lfb_pagehandler);
+}
+
+void Voodoo_LfbProtDisarm(void) { s_bandProt = false; }
+
+Bit8u *Voodoo_LfbStage(void) { return s_lfbStage; }
+Bit8u *Voodoo_LfbSnap(void)  { return s_lfbSnap; }
+
+void Voodoo_LfbStageReset(void) {
+	if (s_lfbStage) memset(s_lfbStage, 0xA5, LFB_BAND_SIZE);
+	if (s_lfbSnap)  memset(s_lfbSnap, 0, LFB_BAND_SIZE);
+	s_bandProt = false;
+	memset(s_bandDirty, 0, sizeof(s_bandDirty));
+}
+
+static inline Bit8u *lfb_stage_ptr(PhysPt addr) {
+	const Bit32u phys = voodoo_lin_to_phys(addr) & 0xffffffu;
+	if (phys < LFB_BAND_OFF) return NULL;
+	const Bit32u off = phys - LFB_BAND_OFF;
+	return (off < LFB_BAND_SIZE) ? s_lfbStage + off : NULL;
+}
+
+HostPt Voodoo_LfbPageHandler::GetHostWritePt(Bitu phys_page) {
+	const Bitu inband = (phys_page & 0xfffu) - (LFB_BAND_OFF >> 12);
+	return (HostPt)(s_lfbStage + inband * 4096);
+}
+
+void Voodoo_LfbPageHandler::writeb(PhysPt addr, Bitu val) {
+	lfb_band_trap(addr);
+	Bit8u *p = lfb_stage_ptr(addr);
+	if (p) *p = (Bit8u)val;
+}
+void Voodoo_LfbPageHandler::writew(PhysPt addr, Bitu val) {
+	lfb_band_trap(addr);
+	Bit8u *p = lfb_stage_ptr(addr);
+	if (p) { p[0] = (Bit8u)val; p[1] = (Bit8u)(val >> 8); }
+}
+void Voodoo_LfbPageHandler::writed(PhysPt addr, Bitu val) {
+	lfb_band_trap(addr);
+	{
+		const Bit32u phys = voodoo_lin_to_phys(addr) & 0xffffffu;
+		if (phys >= LFB_BAND_OFF) {
+			const Bit32u off = phys - LFB_BAND_OFF;
+			if (off < LFB_BAND_SIZE &&
+			    voodoo_lfb_wt_dword(off >> 2, (Bit32u)val)) return;
+		}
+	}
+	Bit8u *p = lfb_stage_ptr(addr);
+	if (p) { p[0] = (Bit8u)val; p[1] = (Bit8u)(val >> 8);
+	         p[2] = (Bit8u)(val >> 16); p[3] = (Bit8u)(val >> 24); }
+}
+Bitu Voodoo_LfbPageHandler::readb(PhysPt addr) {
+	addr = voodoo_lin_to_phys(addr);
+	return (Bitu)((voodoo_r((addr >> 2) & 0x3FFFFF) >>
+	                ((addr & 3) * 8)) & 0xff);
+}
+Bitu Voodoo_LfbPageHandler::readw(PhysPt addr) {
+	addr = voodoo_lin_to_phys(addr);
+	if (addr & 1) return (Bitu)(Bit16u)-1;
+	Bit32u retval = voodoo_r((addr >> 2) & 0x3FFFFF);
+	return (Bitu)((addr & 3) ? (retval >> 16) : (retval & 0xffff));
+}
+Bitu Voodoo_LfbPageHandler::readd(PhysPt addr) {
+	addr = voodoo_lin_to_phys(addr);
+	if (!(addr & 3)) return (Bitu)voodoo_r((addr >> 2) & 0x3FFFFF);
+	if (!(addr & 1)) {
+		Bit32u low = voodoo_r((addr >> 2) & 0x3FFFFF);
+		Bit32u high = voodoo_r(((addr >> 2) + 1) & 0x3FFFFF);
+		return (Bitu)((low >> 16) | (high << 16));
+	}
+	return 0xffffffff;
+}
+
+PageHandler* Voodoo_GetLfbPageHandler(void) {
+	if (!voodoo_lfb_pagehandler) {
+		voodoo_lfb_pagehandler = new Voodoo_LfbPageHandler(NULL);
+		if (!s_lfbStage) {
+			s_lfbStage = (Bit8u *)malloc(LFB_BAND_SIZE);
+			s_lfbSnap  = (Bit8u *)malloc(LFB_BAND_SIZE);
+		}
+		if (!s_lfbStage || !s_lfbSnap) {
+			free(s_lfbStage); free(s_lfbSnap);
+			s_lfbStage = s_lfbSnap = NULL;
+			delete voodoo_lfb_pagehandler;
+			voodoo_lfb_pagehandler = NULL;
+			return NULL;
+		}
+		memset(s_lfbStage, 0xA5, LFB_BAND_SIZE);
+		memset(s_lfbSnap, 0, LFB_BAND_SIZE);
+	}
+	return (PageHandler *)voodoo_lfb_pagehandler;
+}
+#endif
 
 static void Voodoo_VerticalTimer(Bitu /*val*/) {
-	s_vtimer_fires++;
 	vdraw.frame_start = PIC_FullIndex();
 	PIC_AddEvent(Voodoo_VerticalTimer, vdraw.vfreq);
-
 
 	if (v->fbi.vblank_flush_pending) {
 		voodoo_vblank_flush();
 	}
 
-	if (vdraw.override_on) {
+	if (v->ogl && vdraw.override_on) {
+		voodoo_display_refresh();
+	}
+	else if (vdraw.override_on) {
 		if (!RENDER_StartUpdate()) return; // frameskip
 
 		rectangle r;
@@ -169,7 +319,7 @@ static void Voodoo_VerticalTimer(Bitu /*val*/) {
 		r.max_y = (int)v->fbi.height;
 
 		Bit16u *viewbuf = (Bit16u *)(v->fbi.ram + v->fbi.rgboffs[v->fbi.frontbuf]);
-#if defined(WORDS_BIGENDIAN) || defined(GEKKO)
+#if defined(WORDS_BIGENDIAN) || defined(__WIIU__) || defined(GEKKO)
 		Bit16u scanline[1280];
 		memset(scanline, 0, sizeof(scanline));
 		for (Bitu i = 0; i < v->fbi.height; i++) {
@@ -225,23 +375,16 @@ static void Voodoo_UpdateScreen(void) {
 	const bool want_display = v->clock_enabled && v->output_on;
 
 	if (want_display && !vdraw.override_on) {
-		LOG_MSG("VOODOO: display ON (%ux%u)", (unsigned)v->fbi.width,
-		        (unsigned)v->fbi.height);
 		vdraw.vfreq = 1000.0f / 60.0f;
 		VGA_SetOverride(true);
 		vdraw.override_on = true;
 		vdraw.height = v->fbi.height;
 
-
 		RENDER_SetSize(v->fbi.width, v->fbi.height, 16,
 		               1000.0f / vdraw.vfreq, ((double)v->fbi.width / v->fbi.height) * (3.0 / 4.0),
 		               false, false);
-
 	}
 	else if (!want_display && vdraw.override_on) {
-		LOG_MSG("VOODOO: display OFF (fbi %ux%u, clock=%d out=%d)",
-		        (unsigned)v->fbi.width, (unsigned)v->fbi.height,
-		        v->clock_enabled ? 1 : 0, v->output_on ? 1 : 0);
 		VGA_SetOverride(false);
 		vdraw.override_on = false;
 	}
@@ -258,17 +401,12 @@ static void Voodoo_UpdateScreen(void) {
 	}
 
 	if (vdraw.override_on && (v->fbi.height != vdraw.height)) {
-		LOG_MSG("VOODOO: resolution change %ux%u → %ux%u",
-		        (unsigned)vdraw.width, (unsigned)vdraw.height,
-		        (unsigned)v->fbi.width, (unsigned)v->fbi.height);
 		vdraw.width = v->fbi.width;
 		vdraw.height = v->fbi.height;
-
 
 		RENDER_SetSize(v->fbi.width, v->fbi.height, 16,
 		               1000.0f / vdraw.vfreq, ((double)v->fbi.width / v->fbi.height) * (3.0 / 4.0),
 		               false, false);
-
 	}
 
 	vdraw.screen_update_requested = false;
@@ -284,13 +422,11 @@ static void Voodoo_CheckScreenUpdate(Bitu /*val*/) {
 }
 
 void Voodoo_UpdateScreenStart() {
-
 	vdraw.screen_update_requested = true;
 	if (!vdraw.screen_update_pending) {
 		vdraw.screen_update_pending = true;
 		PIC_AddEvent(Voodoo_CheckScreenUpdate, 0.0f);
 	}
-
 }
 
 void Voodoo_Output_Enable(bool enabled) {
@@ -302,6 +438,10 @@ void Voodoo_Output_Enable(bool enabled) {
 
 void Voodoo_ReleaseDisplayForProgramExit(void) {
 	if (!v) return;
+#ifdef __WIIU__
+	voodoo_lfb_direct_drain_to_ram(v);
+	Voodoo_LfbDirectUninstall();
+#endif
 	if (v->output_on)
 		Voodoo_Output_Enable(false);
 
@@ -357,6 +497,8 @@ void Voodoo_Initialize(Bits emulation_type, Bits card_type, bool max_voodoomem) 
 	voodoo_pagehandler = new Voodoo_PageHandler(NULL);
 
 	v = new voodoo_state;
+	v->ogl = (emulation_type == VOODOO_EMU_TYPE_ACCELERATED);
+	LOG_MSG("VOODOO: %s rendering", v->ogl ? "GX2" : "software");
 
 	vdraw.vfreq = 1000.0f / 60.0f;
 
@@ -379,19 +521,14 @@ void Voodoo_Shut_Down() {
 }
 
 void Voodoo_PCI_InitEnable(Bitu val) {
-
-	LOG_MSG("VOODOO: initEnable wr %x", (unsigned)val);
 	v->pci.init_enable = (UINT32)val;
-
 }
 
 void Voodoo_PCI_Enable(bool enable) {
-
 	v->clock_enabled = enable;
 	CPU_Core_Dyn_X86_SaveDHFPUState();
 	Voodoo_UpdateScreenStart();
 	CPU_Core_Dyn_X86_RestoreDHFPUState();
-
 }
 
 PageHandler* Voodoo_GetPageHandler() {

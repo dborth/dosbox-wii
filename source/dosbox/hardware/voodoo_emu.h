@@ -34,8 +34,21 @@ void ncc_table_update(ncc_table *n);
 
 void voodoo_w(UINT32 offset, UINT32 data, UINT32 mask);
 UINT32 voodoo_r(UINT32 offset);
+#ifdef __WIIU__
+bool voodoo_regstage_try(UINT32 off, Bit32u val);
+void voodoo_regstage_drain(void);
+#endif
 
+#ifdef __WIIU__
+bool voodoo_w_compact(UINT32 offset, UINT32 data);
+#endif
 
+#ifdef __WIIU__
+const UINT8 *voodoo_dither_lookup(UINT32 fbzm, int y);
+bool voodoo_lfb_direct_active(void);
+void voodoo_lfb_direct_sync(void);
+void voodoo_lfb_direct_swap_begin(void);
+#endif
 
 void voodoo_init(int type);
 void voodoo_shutdown();
@@ -43,8 +56,8 @@ void voodoo_leave(void);
 
 void voodoo_activate(void);
 
-
 void voodoo_vblank_flush(void);
+void voodoo_display_refresh(void);
 void voodoo_swap_buffers(voodoo_state *v);
 
 

@@ -109,10 +109,12 @@ bool PageHandler::writed_checked(PhysPt addr,Bitu val) {
 #define PAGING_WRITEPROT 1
 #if defined(__WIIU__)
 bool VGA_DirtyWriteProt(PageHandler *handler, Bitu phys_page);
+bool Voodoo_LfbWriteProt(PageHandler *handler, Bitu phys_page);
 #endif
 static INLINE bool PAGING_WriteProtHook(PageHandler *handler, Bitu phys_page) {
 #if defined(__WIIU__)
 	if (VGA_DirtyWriteProt(handler, phys_page)) return true;
+	if (Voodoo_LfbWriteProt(handler, phys_page)) return true;
 #endif
 	return false;
 }

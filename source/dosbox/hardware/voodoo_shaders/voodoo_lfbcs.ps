@@ -1,0 +1,38 @@
+#version 450
+
+//  Copyright (C) 2026  Baptiste Mazin (https://github.com/Etsitpab)
+//
+//  This program is free software; you can redistribute it and/or modify
+//  it under the terms of the GNU General Public License as published by
+//  the Free Software Foundation; either version 2 of the License, or
+//  (at your option) any later version.
+//
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//  GNU General Public License for more details.
+//
+//  You should have received a copy of the GNU General Public License along
+//  with this program; if not, write to the Free Software Foundation, Inc.,
+//  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+
+#extension GL_ARB_separate_shader_objects : require
+
+layout(location = 0) in vec2 v_uv;
+layout(location = 0) out vec4 fragColor;
+
+layout(binding = 0) uniform sampler2D csTex;
+layout(binding = 1) uniform sampler2D maskTex;
+
+void main()
+{
+    float m = texture(maskTex, v_uv).r;
+    float v = floor(texture(csTex, v_uv).r * 65535.0 + 0.5);
+    float r5 = floor(v / 2048.0);
+    float g6 = floor((v - r5 * 2048.0) / 32.0);
+    float b5 = v - r5 * 2048.0 - g6 * 32.0;
+    float r = (r5 * 8.0 + floor(r5 / 4.0)) / 255.0;
+    float g = (g6 * 4.0 + floor(g6 / 16.0)) / 255.0;
+    float b = (b5 * 8.0 + floor(b5 / 4.0)) / 255.0;
+    fragColor = vec4(r, g, b, m);
+}

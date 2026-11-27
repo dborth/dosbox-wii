@@ -14,12 +14,6 @@
  *  You should have received a copy of the GNU General Public License along
  *  with this program; if not, write to the Free Software Foundation, Inc.,
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
- *
- *  Adapted for DOSBox 0.74 / Wii U port:
- *  - Replaced MEM_CalloutObject with MEM_SetLFB
- *  - Replaced PCI_AddSST_Device with direct PCI registration
- *  - Removed VM event functions (init directly in section init)
- *  - Added voodoo_compat.h for DOSBox-X API stubs
  */
 
 #include <assert.h>
@@ -38,10 +32,12 @@
 #include "voodoo.h"
 #include "voodoo_compat.h"
 #include "voodoo_interface.h"
+#include "voodoo_emu.h"
 #include "pci_bus.h"
 
 class VOODOO;
 static VOODOO* voodoo_dev = NULL;
+static bool voodoo_accelerated = false;
 
 static uint32_t voodoo_current_lfb = (VOODOO_INITIAL_LFB & 0xffff0000);
 static bool voodoo_pci_enabled = false;
@@ -53,19 +49,25 @@ static void voodoo_map_lfb(void) {
 	if (handler && voodoo_current_lfb != 0) {
 		MEM_SetHWWindow(voodoo_current_lfb >> 12,
 		                VOODOO_PAGES, handler);
-		if (!voodoo_lfb_mapped) {
-			voodoo_lfb_mapped = true;
-			LOG_MSG("VOODOO: LFB mapped at 0x%08x (%u pages)",
-			        voodoo_current_lfb, VOODOO_PAGES);
+#ifdef __WIIU__
+		if (voodoo_accelerated && v && v->active) {
+			PageHandler *lh = Voodoo_GetLfbPageHandler();
+			if (lh) MEM_AddHWWindow((voodoo_current_lfb + 0x400000) >> 12,
+			                        VOODOO_LFB_PAGES, lh);
 		}
+#endif
+		voodoo_lfb_mapped = true;
 	}
 }
 
 static void voodoo_unmap_lfb(void) {
 	if (!voodoo_lfb_mapped) return;
 	MEM_SetHWWindow(voodoo_current_lfb >> 12, VOODOO_PAGES, NULL);
+#ifdef __WIIU__
+	MEM_ClearHWWindow((voodoo_current_lfb + 0x400000) >> 12);
+	Voodoo_LfbStageReset();
+#endif
 	voodoo_lfb_mapped = false;
-	LOG_MSG("VOODOO: LFB unmapped");
 }
 
 static const Bit32u voodoo_alias_bases[] = { 0x70000000u, 0xF4000000u };
@@ -77,7 +79,13 @@ static void voodoo_map_aliases(void) {
 		Bit32u base = voodoo_alias_bases[i] & VOODOO_LFB_ALIGNMASK;
 		if (base == voodoo_current_lfb) continue;
 		if (MEM_AddHWWindow(base >> 12, VOODOO_PAGES, handler) >= 0) {
-			LOG_MSG("VOODOO: legacy alias window at 0x%08x", base);
+#ifdef __WIIU__
+			if (voodoo_accelerated && v && v->active) {
+				PageHandler *lh = Voodoo_GetLfbPageHandler();
+				if (lh) MEM_AddHWWindow((base + 0x400000) >> 12,
+				                        VOODOO_LFB_PAGES, lh);
+			}
+#endif
 		}
 	}
 }
@@ -86,9 +94,36 @@ static void voodoo_unmap_aliases(void) {
 	for (Bitu i = 0; i < sizeof(voodoo_alias_bases)/sizeof(voodoo_alias_bases[0]); i++) {
 		Bit32u base = voodoo_alias_bases[i] & VOODOO_LFB_ALIGNMASK;
 		MEM_ClearHWWindow(base >> 12);
+		MEM_ClearHWWindow((base + 0x400000) >> 12);
 	}
 }
 
+#ifdef __WIIU__
+void Voodoo_LfbDirectUninstall(void) {
+	MEM_ClearHWWindow((voodoo_current_lfb + 0x400000) >> 12);
+	for (Bitu i = 0; i < sizeof(voodoo_alias_bases)/sizeof(voodoo_alias_bases[0]); i++) {
+		Bit32u base = voodoo_alias_bases[i] & VOODOO_LFB_ALIGNMASK;
+		if (base != voodoo_current_lfb)
+			MEM_ClearHWWindow((base + 0x400000) >> 12);
+	}
+	voodoo_lfb_direct_sync();
+	Voodoo_LfbProtDisarm();
+}
+
+void Voodoo_LfbDirectInstall(void) {
+	if (!voodoo_lfb_mapped || !voodoo_accelerated || !v || !v->active) return;
+	PageHandler *lh = Voodoo_GetLfbPageHandler();
+	if (!lh) return;
+	MEM_AddHWWindow((voodoo_current_lfb + 0x400000) >> 12,
+	                VOODOO_LFB_PAGES, lh);
+	for (Bitu i = 0; i < sizeof(voodoo_alias_bases)/sizeof(voodoo_alias_bases[0]); i++) {
+		Bit32u base = voodoo_alias_bases[i] & VOODOO_LFB_ALIGNMASK;
+		if (base != voodoo_current_lfb)
+			MEM_AddHWWindow((base + 0x400000) >> 12,
+			                VOODOO_LFB_PAGES, lh);
+	}
+}
+#endif
 
 class VOODOO : public Module_base {
 private:
@@ -104,16 +139,18 @@ public:
 			emulation_type = VOODOO_EMU_TYPE_OFF;
 		} else if (voodoo_type_str == "software") {
 			emulation_type = VOODOO_EMU_TYPE_SOFTWARE;
+		} else if (voodoo_type_str == "opengl") {
+			emulation_type = VOODOO_EMU_TYPE_ACCELERATED;
 		} else {
 			emulation_type = VOODOO_EMU_TYPE_OFF;
 		}
+		voodoo_accelerated = (emulation_type == VOODOO_EMU_TYPE_ACCELERATED);
 
 		Bits card_type = 1;
 		bool max_voodoomem = section->Get_bool("voodoo_maxmem");
 
 		if (emulation_type > VOODOO_EMU_TYPE_OFF) {
 			Voodoo_Initialize(emulation_type, card_type, max_voodoomem);
-
 
 #if defined(PCI_FUNCTIONALITY_ENABLED)
 			LOG(LOG_VOODOO, LOG_NORMAL)("Voodoo 3Dfx LFB at 0x%08x",
@@ -150,7 +187,6 @@ public:
 			return Voodoo_GetPageHandler();
 		return NULL;
 	}
-
 };
 
 void VOODOO_PCI_InitEnable(Bitu val) {
@@ -196,8 +232,6 @@ static void VOODOO_Destroy(Section* /*sec*/) {
 }
 
 void VOODOO_Init(Section* sec) {
-	LOG_MSG("VOODOO: Initializing Voodoo/3DFx emulation");
-
 	sec->AddDestroyFunction(&VOODOO_Destroy, true);
 
 	voodoo_pci_enabled = true;
@@ -214,4 +248,3 @@ void VOODOO_Init(Section* sec) {
 	voodoo_map_lfb();
 	voodoo_map_aliases();
 }
-

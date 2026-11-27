@@ -83,6 +83,7 @@ void WutEmulatorVideo::init(VideoDriver* driver)
  ***************************************************************************/
 void WutEmulatorVideo::resetVideo()
 {
+	drawnFrameShown = false;
 	placementDirty = true;
 }
 
@@ -501,6 +502,7 @@ void WutEmulatorVideo::presentChangedFrame(const uint16_t* pixels, int width, in
 	if (!pixels || width <= 0 || height <= 0)
 		return;
 
+	drawnFrameShown = false;
 	videoDriver->prepareFrame();
 
 	if (!videoDriver->isForeground())
@@ -525,6 +527,43 @@ void WutEmulatorVideo::presentChangedFrame(const uint16_t* pixels, int width, in
 	}
 
 	videoDriver->presentBuffer();
+}
+
+bool WutEmulatorVideo::presentDrawnFrame(int width, int height, WutFrameDrawFn fn, void* userdata)
+{
+	drawnFrameShown = false;
+
+	if (!fn || width <= 0 || height <= 0 || !videoDriver->isForeground() || videoDriver->isPresentPending())
+		return false;
+
+	videoDriver->prepareFrame();
+	destroyTexture();
+
+	frameWidth = width;
+	frameHeight = height;
+	pixelAspectX = 1.0f;
+	pixelAspectY = (width * 3.0f) / (height * 4.0f);
+	recalculatePlacement();
+
+	auto drawTarget = [&](OutputTarget target, GX2ColorBuffer* buffer) {
+		const TargetPlacement& p = placement[static_cast<int>(target)];
+		VideoRect rect;
+		rect.x = p.x;
+		rect.y = p.y;
+		rect.w = p.w;
+		rect.h = p.h;
+		fn(buffer, rect, userdata);
+	};
+
+	drawTarget(OutputTarget::TV, WHBGfxGetTVColourBuffer());
+	if (overlayFn)
+		drawOverlay();
+	else
+		drawTarget(OutputTarget::DRC, WHBGfxGetDRCColourBuffer());
+
+	videoDriver->presentBuffer();
+	drawnFrameShown = true;
+	return true;
 }
 
 /****************************************************************************
