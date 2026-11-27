@@ -164,6 +164,7 @@ public:
 public:
 	FloppyController(Section* configuration,unsigned char index);
 	void install_io_port();
+	void register_isapnp();
 	void raise_irq();
 	void lower_irq();
 	~FloppyController();
@@ -454,6 +455,70 @@ static void FDC_Init(Section* sec,unsigned char fdc_interface) {
 void FDC_Primary_Init(Section *sec) {
 	FDC_Init(sec,0);
 }
+
+#if C_PNPBIOS
+void FloppyController::register_isapnp() {
+	if (base_io > 0) {
+		unsigned char tmp[256];
+		unsigned int i;
+
+		const unsigned char h1[9] = {
+			ISAPNP_SYSDEV_HEADER(
+				ISAPNP_ID('P','N','P',0x0,0x7,0x0,0x0), /* PNP0700 Generic floppy controller */
+				ISAPNP_TYPE(0x01,0x02,0x00),		/* type: Mass Storage Device / Floppy / Generic */
+				0x0001 | 0x0002)
+		};
+
+		i = 0;
+		memcpy(tmp+i,h1,9); i += 9;			/* can't disable, can't configure */
+		/*----------allocated--------*/
+		tmp[i+0] = (8 << 3) | 7;			/* IO resource */
+		tmp[i+1] = 0x01;				/* 16-bit decode */
+		host_writew(tmp+i+2,base_io);			/* min */
+		host_writew(tmp+i+4,base_io);			/* max */
+		tmp[i+6] = 0x01;				/* align */
+		tmp[i+7] = 0x06;				/* length (FIXME: Emit as 7 unless we know IDE interface will not conflict) */
+		i += 7+1;
+
+		tmp[i+0] = (8 << 3) | 7;			/* IO resource (FIXME: Don't emit this if we know IDE interface will take port 0x3F7) */
+		tmp[i+1] = 0x01;				/* 16-bit decode */
+		host_writew(tmp+i+2,base_io+7);			/* min */
+		host_writew(tmp+i+4,base_io+7);			/* max */
+		tmp[i+6] = 0x01;				/* align */
+		tmp[i+7] = 0x01;				/* length */
+		i += 7+1;
+
+		if (IRQ > 0) {
+			tmp[i+0] = (4 << 3) | 3;		/* IRQ resource */
+			host_writew(tmp+i+1,1 << IRQ);
+			tmp[i+3] = 0x09;			/* HTE=1 LTL=1 */
+			i += 3+1;
+		}
+
+		if (DMA >= 0) {
+			tmp[i+0] = (5 << 3) | 2;		/* IRQ resource */
+			tmp[i+1] = 1 << DMA;
+			tmp[i+2] = 0x00;			/* 8-bit */
+			i += 2+1;
+		}
+
+		tmp[i+0] = 0x79;				/* END TAG */
+		tmp[i+1] = 0x00;
+		i += 2;
+		/*-------------possible-----------*/
+		tmp[i+0] = 0x79;				/* END TAG */
+		tmp[i+1] = 0x00;
+		i += 2;
+		/*-------------compatible---------*/
+		tmp[i+0] = 0x79;				/* END TAG */
+		tmp[i+1] = 0x00;
+		i += 2;
+
+		if (!ISAPNP_RegisterSysDev(tmp,i))
+			LOG_MSG("ISAPNP register failed\n");
+	}
+}
+#endif
 
 void FloppyController::update_ST3() {
 	FloppyDevice *dev = device[drive_selected()&3];
@@ -1407,5 +1472,14 @@ void FloppyController::lower_irq() {
 	irq_pending = false;
 	if (IRQ >= 0) PIC_DeActivateIRQ((unsigned int)IRQ);
 }
+
+#if C_PNPBIOS
+void BIOS_Post_register_FDC() {
+	for (unsigned int i=0;i < MAX_FLOPPY_CONTROLLERS;i++) {
+		if (floppycontroller[i] != NULL)
+			floppycontroller[i]->register_isapnp();
+	}
+}
+#endif
 
 #endif

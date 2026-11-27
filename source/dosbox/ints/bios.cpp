@@ -2347,6 +2347,11 @@ public:
 					LOG_MSG("ISAPNP register failed\n");
 			}
 
+#if C_FDC
+			extern void BIOS_Post_register_FDC();
+			BIOS_Post_register_FDC();
+#endif
+
 			/* register parallel ports */
 			for (Bitu portn=0;portn < 3;portn++) {
 				Bitu port = mem_readw(BIOS_ADDRESS_LPT1+(portn*2));
