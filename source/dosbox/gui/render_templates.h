@@ -26,18 +26,29 @@
 #define SRCTYPE Bit8u
 #endif
 
+#ifndef SRC_SWAP
+#define SRC_SWAP
+#ifdef WORDS_BIGENDIAN
+#define SW16(_V) ((Bit16u)((((_V) & 0xff) << 8) | (((_V) >> 8) & 0xff)))
+#define SW32(_V) ((Bit32u)((((_V) & 0xff) << 24) | (((_V) & 0xff00) << 8) | (((_V) >> 8) & 0xff00) | (((_V) >> 24) & 0xff)))
+#else
+#define SW16(_V) (_V)
+#define SW32(_V) (_V)
+#endif
+#endif
+
 #if SBPP == 15
-#define PMAKE(_VAL) (((_VAL) & 31) | ((_VAL) & ~31) << 1)
+#define PMAKE(_VAL) (((SW16(_VAL)) & 31) | ((SW16(_VAL)) & ~31) << 1)
 #define SRCTYPE Bit16u
 #endif
 
 #if SBPP == 16
-#define PMAKE(_VAL) (_VAL)
+#define PMAKE(_VAL) SW16(_VAL)
 #define SRCTYPE Bit16u
 #endif
 
 #if SBPP == 32
-#define PMAKE(_VAL) (PTYPE)(((_VAL&(31<<19))>>8)|((_VAL&(63<<10))>>4)|((_VAL&(31<<3))>>3))
+#define PMAKE(_VAL) (PTYPE)(((SW32(_VAL)&(31<<19))>>8)|((SW32(_VAL)&(63<<10))>>4)|((SW32(_VAL)&(31<<3))>>3))
 #define SRCTYPE Bit32u
 #endif
 
