@@ -762,7 +762,10 @@ static void gen_fill_function_ptr(Bit8u * pos,void* fct_ptr,Bitu flags_type)
 			break;
 
 		case t_ROLb:
-			*op++ = RLW(20, FC_OP1, FC_OP1, 24, 0, 7, 0); // rlwimi FC_OP1, FC_OP1, 24, 0, 7
+			*op++ = RLW(20, FC_OP1, FC_OP1, 8, 16, 23, 0);
+			*op++ = RLW(20, FC_OP1, FC_OP1, 16, 0, 15, 0);
+			*op++ = RLW(23, FC_OP1, FC_RETOP, FC_OP2, 0, 31, 0); // rotlw FC_RETOP, FC_OP1, FC_OP2
+			break;
 		case t_ROLw:
 			if (flags_type == t_ROLw)
 				*op++ = RLW(20, FC_OP1, FC_OP1, 16, 0, 15, 0); // rlwimi FC_OP1, FC_OP1, 16, 0, 15
@@ -770,8 +773,6 @@ static void gen_fill_function_ptr(Bit8u * pos,void* fct_ptr,Bitu flags_type)
 			*op++ = RLW(23, FC_OP1, FC_RETOP, FC_OP2, 0, 31, 0); // rotlw FC_RETOP, FC_OP1, FC_OP2
 			break;
 
-		case t_RORb:
-			*op++ = RLW(20, FC_OP1, FC_OP1, 8, 16, 23, 0); // rlwimi FC_OP1, FC_OP1, 8, 16, 23
 		case t_RORw:
 			if (flags_type == t_RORw)
 				*op++ = RLW(20, FC_OP1, FC_OP1, 16, 0, 15, 0); // rlwimi FC_OP1, FC_OP1, 16, 0, 15
