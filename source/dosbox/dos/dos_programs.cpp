@@ -464,7 +464,7 @@ public:
 		}
 		if (Drives[drive-'A']) {
 			WriteOut(MSG_Get("PROGRAM_MOUNT_ALREADY_MOUNTED"),drive,Drives[drive-'A']->GetInfo());
-			if (newdrive) delete newdrive;
+			if (newdrive) newdrive->UnMount();
 			return;
 		}
 		if (!newdrive) E_Exit("DOS:Can't create drive");
