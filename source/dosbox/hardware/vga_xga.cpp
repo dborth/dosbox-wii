@@ -1147,15 +1147,13 @@ void XGA_Write(Bitu port, Bitu val, Bitu len) {
 			break;
 		case 0x83d4:
 			if(len==1) vga_write_p3d4(0,val,1);
-			else if(len==2) {
+			else {
 				vga_write_p3d4(0,val&0xff,1);
-				vga_write_p3d5(0,val>>8,1);
+				vga_write_p3d5(0,(val>>8)&0xff,1);
 			}
-			else E_Exit("unimplemented XGA MMIO");
 			break;
 		case 0x83d5:
-			if(len==1) vga_write_p3d5(0,val,1);
-			else E_Exit("unimplemented XGA MMIO");
+			vga_write_p3d5(0,val&0xff,1);
 			break;
 		default:
 			if(port <= 0x4000) {
@@ -1189,12 +1187,12 @@ Bitu XGA_Read(Bitu port, Bitu len) {
 			}
 		case 0x83d4:
 			if(len==1) return vga_read_p3d4(0,0);
-			else E_Exit("unimplemented XGA MMIO");
-			break;
+			else if(len==2) return vga_read_p3d4(0,0) | (vga_read_p3d5(0,0)<<8);
+			else return vga_read_p3d4(0,0) | (vga_read_p3d5(0,0)<<8) | 0xffff0000;
 		case 0x83d5:
 			if(len==1) return vga_read_p3d5(0,0);
-			else E_Exit("unimplemented XGA MMIO");
-			break;
+			else if(len==2) return vga_read_p3d5(0,0) | 0xff00;
+			else return vga_read_p3d5(0,0) | 0xffffff00;
 		case 0x9ae9:
 			if(xga.waitcmd.wait) return 0x4;
 			else return 0x0;
