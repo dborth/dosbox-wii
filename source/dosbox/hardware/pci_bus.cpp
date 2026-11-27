@@ -427,6 +427,49 @@ void PCI_ShutDown(Section* sec){
 	pci_interface=NULL;
 }
 
+Bits PCI_RegisterDevice(PCI_Device* device, Bits slot) {
+	if (pci_interface) {
+		return pci_interface->RegisterPCIDevice(device, slot);
+	} else {
+		if (num_rqueued_devices < max_rqueued_devices) {
+			rqueued_devices[num_rqueued_devices++] = device;
+			return 0;
+		}
+	}
+	return -1;
+}
+
+void PCI_AddSST_Device(Bitu type) {
+	if (SST_PCI != NULL) return;
+
+	Bitu ctype = 1;
+	switch (type) {
+		case 1:
+		case 2:
+			ctype = type;
+			break;
+		default:
+			LOG(LOG_PCI,LOG_WARN)("PCI:SST: Invalid board type %u", (unsigned)type);
+			return;
+	}
+
+	LOG_MSG("PCI: Registering 3dfx Voodoo %u PCI device", (unsigned)ctype);
+	SST_PCI = new PCI_SSTDevice(ctype);
+	if (SST_PCI == NULL) return;
+
+	PCI_RegisterDevice(SST_PCI);
+}
+
+void PCI_RemoveSST_Device(void) {
+	if (SST_PCI != NULL) {
+		if (pci_interface) {
+			pci_interface->RemoveDevice(SST_PCI->VendorID(), SST_PCI->DeviceID());
+		}
+		SST_PCI = NULL;
+	}
+}
+
+
 void PCI_Init(Section* sec) {
 	pci_interface = new PCI(sec);
 	sec->AddDestroyFunction(&PCI_ShutDown,false);

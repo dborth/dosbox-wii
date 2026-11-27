@@ -83,6 +83,11 @@ bool PCI_IsInitialized();
 
 RealPt PCI_GetPModeInterface(void);
 
+Bits PCI_RegisterDevice(PCI_Device* device, Bits slot=-1);
+
+void PCI_AddSST_Device(Bitu type);
+void PCI_RemoveSST_Device(void);
+
 #endif
 
 #endif

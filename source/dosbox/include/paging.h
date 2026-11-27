@@ -287,6 +287,10 @@ extern PagingBlock paging;
 
 /* Some support functions */
 
+#define MEM_HWWIN_SLOTS 8
+void MEM_SetHWWindow(Bitu page, Bitu pages, PageHandler *handler);
+int MEM_AddHWWindow(Bitu page, Bitu pages, PageHandler *handler);
+void MEM_ClearHWWindow(Bitu page);
 PageHandler * MEM_GetPageHandler(Bitu phys_page);
 
 

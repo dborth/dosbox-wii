@@ -76,6 +76,9 @@ void HARDWARE_Init(Section*);
 
 #if defined(PCI_FUNCTIONALITY_ENABLED)
 void PCI_Init(Section*);
+#if defined(PCI_FUNCTIONALITY_ENABLED)
+void VOODOO_Init(Section*);
+#endif
 #endif
 
 
@@ -520,6 +523,16 @@ void DOSBOX_Init(void) {
 	secprop->AddInitFunction(&VGA_Init);
 	secprop->AddInitFunction(&KEYBOARD_Init);
 
+
+#if defined(PCI_FUNCTIONALITY_ENABLED)
+	const char* voodoo_types[] = { "false", "software", 0 };
+	secprop=control->AddSection_prop("voodoo",&VOODOO_Init,false);
+	Pstring = secprop->Add_string("voodoo_card",Property::Changeable::OnlyAtStart,"false");
+	Pstring->Set_values(voodoo_types);
+	Pstring->Set_help("3dfx Voodoo emulation: false or software.");
+	Pbool = secprop->Add_bool("voodoo_maxmem",Property::Changeable::OnlyAtStart,true);
+	Pbool->Set_help("Use the maximum Voodoo memory (two texture units).");
+#endif
 
 #if defined(PCI_FUNCTIONALITY_ENABLED)
 	secprop=control->AddSection_prop("pci",&PCI_Init,false); //PCI bus

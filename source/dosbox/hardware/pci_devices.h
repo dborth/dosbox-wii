@@ -122,3 +122,151 @@ public:
 };
 
 #endif
+
+#include "voodoo.h"
+
+class PCI_SSTDevice : public PCI_Device {
+private:
+	static const Bit16u vendor = 0x121a;
+	Bit16u oscillator_ctr;
+	Bit16u pci_ctr;
+	Bitu card_type;
+
+public:
+	PCI_SSTDevice(Bitu type)
+		: PCI_Device(vendor, (type == 2) ? 0x0002 : 0x0001)
+	{
+		oscillator_ctr = 0;
+		pci_ctr = 0;
+		card_type = type;
+	}
+
+	bool InitializeRegisters(Bit8u registers[256]) {
+		for (int i = 0; i < 256; i++) registers[i] = 0;
+
+		registers[0x08] = 0x02;
+		registers[0x09] = 0x00;
+		registers[0x0a] = 0x00;
+		registers[0x0b] = 0x04;
+		registers[0x0e] = 0x00;
+
+		registers[0x04] = 0x02;
+		registers[0x05] = 0x00;
+
+		registers[0x06] = 0x80;
+		registers[0x07] = 0x00;
+
+		Bit32u bar0 = (VOODOO_INITIAL_LFB & 0xFFF00000) | 0x08;
+		registers[0x10] = (Bit8u)(bar0 & 0xFF);
+		registers[0x11] = (Bit8u)((bar0 >> 8) & 0xFF);
+		registers[0x12] = (Bit8u)((bar0 >> 16) & 0xFF);
+		registers[0x13] = (Bit8u)((bar0 >> 24) & 0xFF);
+
+		registers[0x3c] = 0xff;
+
+		if (card_type >= 2) {
+			registers[0x40] = 0x00;
+			registers[0x41] = 0x40;
+			registers[0x42] = 0x01;
+			registers[0x43] = 0x00;
+		}
+
+		return true;
+	}
+
+	Bits ParseReadRegister(Bit8u regnum) {
+		switch (regnum) {
+			case 0x54:
+			case 0x55:
+			case 0x56:
+			case 0x57:
+				if (card_type >= 2) return -1;
+				break;
+			default:
+				break;
+		}
+		return (Bits)regnum;
+	}
+
+	bool OverrideReadRegister(Bit8u regnum, Bit8u* rval, Bit8u* rval_mask) {
+		if (card_type >= 2) {
+			Bit32u counter_val;
+			switch (regnum) {
+				case 0x54:
+					oscillator_ctr++;
+					pci_ctr--;
+					counter_val = (Bit32u)oscillator_ctr |
+					              (((Bit32u)pci_ctr << 16) & 0x0FFF0000);
+					*rval = (Bit8u)(counter_val & 0xFF);
+					*rval_mask = 0xFF;
+					return true;
+				case 0x55:
+					counter_val = (Bit32u)oscillator_ctr |
+					              (((Bit32u)pci_ctr << 16) & 0x0FFF0000);
+					*rval = (Bit8u)((counter_val >> 8) & 0xFF);
+					*rval_mask = 0xFF;
+					return true;
+				case 0x56:
+					counter_val = (Bit32u)oscillator_ctr |
+					              (((Bit32u)pci_ctr << 16) & 0x0FFF0000);
+					*rval = (Bit8u)((counter_val >> 16) & 0xFF);
+					*rval_mask = 0xFF;
+					return true;
+				case 0x57:
+					counter_val = (Bit32u)oscillator_ctr |
+					              (((Bit32u)pci_ctr << 16) & 0x0FFF0000);
+					*rval = (Bit8u)((counter_val >> 24) & 0xFF);
+					*rval_mask = 0xFF;
+					return true;
+				default:
+					break;
+			}
+		}
+		return false;
+	}
+
+	Bits ParseWriteRegister(Bit8u regnum, Bit8u value) {
+		switch (regnum) {
+			case 0x10: case 0x11: case 0x12: case 0x13: {
+				Bit8u* cfg = pci_cfg_data[PCIId()][PCISubfunction()];
+				Bit8u newbyte;
+				switch (regnum) {
+					case 0x10: newbyte = 0x00; break;
+					case 0x11: newbyte = 0x00; break;
+					case 0x12: newbyte = 0x00; break;
+					default:   newbyte = value; break;
+				}
+				Bit32u bar = ((Bit32u)cfg[0x13] << 24) | ((Bit32u)cfg[0x12] << 16) |
+				             ((Bit32u)cfg[0x11] << 8)  |  (Bit32u)cfg[0x10];
+				bar = (bar & ~(0xFFu << ((regnum - 0x10) * 8))) |
+				      ((Bit32u)newbyte << ((regnum - 0x10) * 8));
+				VOODOO_PCI_SetLFB(bar & 0xFFF00000);
+				return (Bits)newbyte;
+			}
+
+			case 0x40:
+				VOODOO_PCI_InitEnable(value & 0x07);
+				return (Bits)value;
+
+			case 0xc0:
+				VOODOO_PCI_Enable(true);
+				return (Bits)value;
+
+			case 0xe0:
+				VOODOO_PCI_Enable(false);
+				return (Bits)value;
+
+			case 0x04:
+				return (Bits)(value & 0x23);
+			case 0x05:
+				return (Bits)(value & 0x01);
+
+			default:
+				break;
+		}
+
+		return (Bits)value;
+	}
+};
+
+static PCI_SSTDevice* SST_PCI = NULL;

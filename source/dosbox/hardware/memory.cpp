@@ -48,6 +48,8 @@ struct LinkBlock {
 	Bit32u pages[MAX_LINKS];
 };
 
+#define MEM_HWWIN_SLOTS 8
+
 static struct MemoryBlock {
 	Bitu pages;
 	PageHandler * * phandlers;
@@ -60,6 +62,11 @@ static struct MemoryBlock {
 		PageHandler *handler;
 		PageHandler *mmiohandler;
 	} lfb;
+	struct {
+		Bitu		start_page;
+		Bitu		end_page;
+		PageHandler *handler;
+	} vwin[MEM_HWWIN_SLOTS];
 	struct {
 		bool enabled;
 		Bit8u controlport;
@@ -172,10 +179,54 @@ void MEM_SetLFB(Bitu page, Bitu pages, PageHandler *handler, PageHandler *mmioha
 	PAGING_ClearTLB();
 }
 
+void MEM_SetHWWindow(Bitu page, Bitu pages, PageHandler *handler) {
+	memory.vwin[0].handler=handler;
+	memory.vwin[0].start_page=page;
+	memory.vwin[0].end_page=page+pages;
+	PAGING_ClearTLB();
+}
+
+int MEM_AddHWWindow(Bitu page, Bitu pages, PageHandler *handler) {
+	for (int i=0;i<MEM_HWWIN_SLOTS;i++) {
+		if (memory.vwin[i].handler==NULL) {
+			memory.vwin[i].handler=handler;
+			memory.vwin[i].start_page=page;
+			memory.vwin[i].end_page=page+pages;
+			PAGING_ClearTLB();
+			return i;
+		}
+	}
+	return -1;
+}
+
+void MEM_ClearHWWindow(Bitu page) {
+	for (int i=0;i<MEM_HWWIN_SLOTS;i++) {
+		if (memory.vwin[i].handler!=NULL &&
+			memory.vwin[i].start_page==page) {
+			memory.vwin[i].handler=NULL;
+			memory.vwin[i].start_page=0;
+			memory.vwin[i].end_page=0;
+		}
+	}
+	PAGING_ClearTLB();
+}
+
 PageHandler * MEM_GetPageHandler(Bitu phys_page) {
 	if (phys_page<memory.pages) {
 		return memory.phandlers[phys_page];
-	} else if ((phys_page>=memory.lfb.start_page) && (phys_page<memory.lfb.end_page)) {
+	}
+	PageHandler *best = NULL;
+	Bitu best_span = ~(Bitu)0;
+	for (int i=0;i<MEM_HWWIN_SLOTS;i++) {
+		if ((memory.vwin[i].handler!=NULL) &&
+			(phys_page>=memory.vwin[i].start_page) &&
+			(phys_page<memory.vwin[i].end_page)) {
+			Bitu span = memory.vwin[i].end_page - memory.vwin[i].start_page;
+			if (span < best_span) { best_span = span; best = memory.vwin[i].handler; }
+		}
+	}
+	if (best) return best;
+	if ((phys_page>=memory.lfb.start_page) && (phys_page<memory.lfb.end_page)) {
 		return memory.lfb.handler;
 	} else if ((phys_page>=memory.lfb.start_page+0x01000000/4096) &&
 				(phys_page<memory.lfb.start_page+0x01000000/4096+16)) {
