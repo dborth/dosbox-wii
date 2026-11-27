@@ -664,7 +664,8 @@ static void VGA_DrawSingleLine(Bitu /*blah*/) {
 			memset(TempLine, bg_color_index, sizeof(TempLine));
 		} else if (vga.draw.bpp==16) {
 			Bit16u* wptr = (Bit16u*) TempLine;
-			Bit16u value = vga.dac.xlat16[bg_color_index];
+			Bit16u value = (machine==MCH_EGA || machine==MCH_VGA)
+			             ? 0 : vga.dac.xlat16[bg_color_index];
 			for (Bitu i = 0; i < sizeof(TempLine)/2; i++) {
 				wptr[i] = value;
 			}
