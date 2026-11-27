@@ -195,8 +195,8 @@ static Bitu cmos_readreg(Bitu port,Bitu iolen) {
 	/* First harddrive info */
 	case 0x12:
 		hdparm = 0;
-		if(imageDiskList[2] != NULL) hdparm |= 0xf;
-		if(imageDiskList[3] != NULL) hdparm |= 0xf0;
+		if(imageDiskList[3] != NULL) hdparm |= 0xf;
+		if(imageDiskList[2] != NULL) hdparm |= 0xf0;
 		return hdparm;
 	case 0x19:
 		if(imageDiskList[2] != NULL) return 47; /* User defined type */
