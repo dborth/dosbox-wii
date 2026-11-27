@@ -268,6 +268,7 @@ public:
 public:
     IDEController(Section* configuration,unsigned char index);
     void install_io_port();
+    void register_isapnp();
     void check_device_irq();
     ~IDEController();
 private:// Sorry, IDE devices and external code don't get to force IDE IRQs anymore
@@ -1996,6 +1997,76 @@ void IDEController::install_io_port(){
     }
 }
 
+#if C_PNPBIOS
+void IDEController::register_isapnp() {
+    if (base_io > 0 && alt_io > 0) {
+        unsigned char tmp[256];
+        unsigned int i;
+
+        const unsigned char h1[9] = {
+            ISAPNP_SYSDEV_HEADER(
+                ISAPNP_ID('P','N','P',0x0,0x6,0x0,0x0), /* PNP0600 Generic ESDI/IDE/ATA compatible hard disk controller */
+                ISAPNP_TYPE(0x01,0x01,0x00),        /* type: Mass Storage Device / IDE / Generic */
+                0x0001 | 0x0002)
+        };
+
+        i = 0;
+        memcpy(tmp+i,h1,9); i += 9;         /* can't disable, can't configure */
+        /*----------allocated--------*/
+        tmp[i+0] = (8 << 3) | 7;            /* IO resource */
+        tmp[i+1] = 0x01;                /* 16-bit decode */
+        host_writew(tmp+i+2,base_io);           /* min */
+        host_writew(tmp+i+4,base_io);           /* max */
+        tmp[i+6] = 0x08;                /* align */
+        tmp[i+7] = 0x08;                /* length */
+        i += 7+1;
+
+        tmp[i+0] = (8 << 3) | 7;            /* IO resource */
+        tmp[i+1] = 0x01;                /* 16-bit decode */
+        host_writew(tmp+i+2,alt_io);            /* min */
+        host_writew(tmp+i+4,alt_io);            /* max */
+        tmp[i+6] = 0x01;                /* align */
+#if C_FDC
+        extern bool fdc_takes_port_3F7(void);
+        if (alt_io == 0x3F6 && fdc_takes_port_3F7())
+            tmp[i+7] = 0x01;            /* length 1 (so as not to conflict with floppy controller at 0x3F7) */
+        else
+#endif
+            tmp[i+7] = 0x02;            /* length 2 */
+        i += 7+1;
+
+        if (IRQ > 0) {
+            /* NTS: Even though the ISA Plug & Play standard documents a 2 byte version (only the IRQ mask)
+	     *      and a 3 byte version (IRQ mask + additional bitmask for IRQ edge/level), Microsoft
+	     *      Windows only supports the 2 byte version.
+	     *
+	     *      Windows 2000 apparently does not like the 3 byte version and it's IDE driver will fail
+	     *      to detect the IDE ATA drive it booted from. Meaning, for some reason it will only
+	     *      probe the ATA drive like a CD-ROM drive and then give up without ever checking for an
+	     *      ATA device. Weird. */
+            tmp[i+0] = (4 << 3) | 2;        /* IRQ resource */
+            host_writew(tmp+i+1,1 << IRQ);
+            i += 2+1;
+        }
+
+        tmp[i+0] = 0x79;                /* END TAG */
+        tmp[i+1] = 0x00;
+        i += 2;
+        /*-------------possible-----------*/
+        tmp[i+0] = 0x79;                /* END TAG */
+        tmp[i+1] = 0x00;
+        i += 2;
+        /*-------------compatible---------*/
+        tmp[i+0] = 0x79;                /* END TAG */
+        tmp[i+1] = 0x00;
+        i += 2;
+
+        if (!ISAPNP_RegisterSysDev(tmp,i))
+            LOG_MSG("ISAPNP register failed\n");
+    }
+}
+#endif
+
 IDEController::~IDEController() {
     unsigned int i;
 
@@ -2272,5 +2343,14 @@ void IDE_Primary_Init(Section *sec) {
 void IDE_Secondary_Init(Section *sec) {
     IDE_Init(sec,1);
 }
+
+#if C_PNPBIOS
+void BIOS_Post_register_IDE() {
+    for (unsigned int i=0;i < MAX_IDE_CONTROLLERS;i++) {
+        if (idecontroller[i] != NULL)
+            idecontroller[i]->register_isapnp();
+    }
+}
+#endif
 
 #endif

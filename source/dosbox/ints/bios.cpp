@@ -2382,6 +2382,11 @@ public:
 						LOG_MSG("ISAPNP register failed\n");
 				}
 			}
+
+#if C_IDE
+			extern void BIOS_Post_register_IDE();
+			BIOS_Post_register_IDE();
+#endif
 		}
 #endif
 	}
