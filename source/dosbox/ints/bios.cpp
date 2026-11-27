@@ -1547,6 +1547,19 @@ static const unsigned char ISAPNP_sysdev_PC_Speaker[] = {
 	ISAPNP_END
 };
 
+static const unsigned char ISAPNP_sysdev_APM_BIOS[] = {
+	ISAPNP_SYSDEV_HEADER(
+			ISAPNP_ID('P','N','P',0x0,0xC,0x0,0x5), /* PNP0C05 APM BIOS */
+			ISAPNP_TYPE(0x08,0x80,0x00),
+			0x0001 | 0x0002),			/* can't disable, can't configure */
+	/*----------allocated--------*/
+	ISAPNP_END,
+	/*----------possible--------*/
+	ISAPNP_END,
+	/*----------compatible--------*/
+	ISAPNP_END
+};
+
 static const unsigned char ISAPNP_sysdev_Numeric_Coprocessor[] = {
 	ISAPNP_SYSDEV_HEADER(
 			ISAPNP_ID('P','N','P',0x0,0xC,0x0,0x4), /* PNP0C04 Numeric Coprocessor */
@@ -2270,6 +2283,9 @@ public:
 			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_PCI_BUS,sizeof(ISAPNP_sysdev_PCI_BUS),true))
 				LOG_MSG("ISAPNP register failed\n");
 #endif
+
+			if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_APM_BIOS,sizeof(ISAPNP_sysdev_APM_BIOS),true))
+				LOG_MSG("ISAPNP register failed\n");
 
 #if (C_FPU)
 			/* Numeric Coprocessor */
