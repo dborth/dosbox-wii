@@ -166,7 +166,7 @@ CacheBlockDynRec * LinkBlocks(BlockReturn ret) {
 	if (temp_handler->flags & (cpu.code.big ? PFLAG_HASCODE32:PFLAG_HASCODE16)) {
 		// see if the target is an already translated block
 		block=temp_handler->FindCacheBlock(temp_ip & 4095);
-		if (block) { // found it, link the current block to
+		if (block && cache.block.running->page.handler) { // found it, link the current block to
 			cache.block.running->LinkTo(ret==BR_Link2,block);
 		}
 	}
