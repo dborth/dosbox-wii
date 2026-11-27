@@ -440,6 +440,7 @@ Bitu keyboard_layout::read_keyboard_file(const char* keyboard_file_name, Bit32s 
 			read_buf_pos+=2;
 			i+=3;
 			if (((scan&0x7f)<=MAX_SCAN_CODE) && (scan_length>0)) {
+				const Bit8u scan_idx = scan & 0x7f;
 				// add all available mappings
 				for (Bit16u addmap=0; addmap<scan_length; addmap++) {
 					if (addmap>additional_planes+2) break;
@@ -449,22 +450,22 @@ Bitu keyboard_layout::read_keyboard_file(const char* keyboard_file_name, Bit32s 
 					if (kchar!=0) {		// key remapped
 						if (read_buf[read_buf_pos-2]&0x80) kchar|=read_buf[charptr+1]<<8;	// scancode/char pair
 						// overwrite mapping
-						current_layout[scan*layout_pages+addmap]=kchar;
+						current_layout[scan_idx*layout_pages+addmap]=kchar;
 						// clear command bit
-						current_layout[scan*layout_pages+layout_pages-2]&=~(1<<addmap);
+						current_layout[scan_idx*layout_pages+layout_pages-2]&=~(1<<addmap);
 						// add command bit
-						current_layout[scan*layout_pages+layout_pages-2]|=(read_buf[read_buf_pos-1] & (1<<addmap));
+						current_layout[scan_idx*layout_pages+layout_pages-2]|=(read_buf[read_buf_pos-1] & (1<<addmap));
 					}
 				}
 
 				// calculate max length of entries, taking into account old number of entries
-				Bit8u new_flags=current_layout[scan*layout_pages+layout_pages-1]&0x7;
+				Bit8u new_flags=current_layout[scan_idx*layout_pages+layout_pages-1]&0x7;
 				if ((read_buf[read_buf_pos-2]&0x7) > new_flags) new_flags = read_buf[read_buf_pos-2]&0x7;
 
 				// merge flag bits in as well
-				new_flags |= (read_buf[read_buf_pos-2] | current_layout[scan*layout_pages+layout_pages-1]) & 0xf0;
+				new_flags |= (read_buf[read_buf_pos-2] | current_layout[scan_idx*layout_pages+layout_pages-1]) & 0xf0;
 
-				current_layout[scan*layout_pages+layout_pages-1]=new_flags;
+				current_layout[scan_idx*layout_pages+layout_pages-1]=new_flags;
 				if (read_buf[read_buf_pos-2]&0x80) scan_length*=2;		// granularity flag (S)
 			}
 			i+=scan_length;		// advance pointer
