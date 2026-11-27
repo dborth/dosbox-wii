@@ -1304,6 +1304,10 @@ public:
 				number[index] = 0; //always goes correct as index is max 20 at this point.
 				sizes[count] = atoi(number);
 			}
+			if (str_size.size() && fstype != "iso" && sizes[0] != 512) {
+				WriteOut("IMGMOUNT: only 512-byte sectors are supported (-size %d,...)\n",(int)sizes[0]);
+				return;
+			}
 		}
 
 		if(fstype=="fat" || fstype=="iso") {
