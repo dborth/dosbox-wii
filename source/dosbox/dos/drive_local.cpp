@@ -29,6 +29,13 @@
 #include "support.h"
 #include "cross.h"
 #include "inout.h"
+#if defined(__WIIU__)
+#include "timer.h"
+#include "wb_cache.h"
+
+void DOS_WbCacheCloseAll(void) { wb_closeall(); }
+void DOS_WbCacheTick(void) { wb_idle_close(GetTicks()); }
+#endif
 
 
 bool localDrive::FileCreate(DOS_File * * file,char * name,Bit16u /*attributes*/) {
@@ -40,6 +47,9 @@ bool localDrive::FileCreate(DOS_File * * file,char * name,Bit16u /*attributes*/)
 	char* temp_name = dirCache.GetExpandName(newname); //Can only be used in till a new drive_cache action is preformed */
 	/* Test if file exists (so we need to truncate it). don't add to dirCache then */
 	bool existing_file = false;
+#if defined(__WIIU__)
+	wb_drop(temp_name);
+#endif
 	
 	FILE * test = fopen_wrap(temp_name,"rb+");
 	if(test) {
@@ -56,7 +66,12 @@ bool localDrive::FileCreate(DOS_File * * file,char * name,Bit16u /*attributes*/)
    
 	if(!existing_file) dirCache.AddEntry(newname, true);
 	/* Make the 16 bit device information */
-	*file=new localFile(name,hand);
+	localFile * lf=new localFile(name,hand);
+#if defined(__WIIU__)
+	strcpy(lf->wb_hostpath,temp_name);
+	lf->wb_writable=true;
+#endif
+	*file=lf;
 	(*file)->flags=OPEN_READWRITE;
 
 	return true;
@@ -95,7 +110,20 @@ bool localDrive::FileOpen(DOS_File * * file,char * name,Bit32u flags) {
 		}
 	}
 
+#if defined(__WIIU__)
+	const bool need_wr = (strcmp(type,"rb") != 0);
+	bool hand_wr = need_wr;
+	FILE * hand = wb_take(newname,need_wr,&hand_wr);
+	if (hand && !need_wr && hand_wr) {
+		fclose(hand);
+		hand = 0;
+		hand_wr = false;
+	}
+	if (!hand && need_wr) wb_drop(newname);
+	if (!hand) hand = fopen_wrap(newname,type);
+#else
 	FILE * hand = fopen_wrap(newname,type);
+#endif
 //	Bit32u err=errno;
 	if (!hand) { 
 		if((flags&0xf) != OPEN_READ) {
@@ -108,7 +136,12 @@ bool localDrive::FileOpen(DOS_File * * file,char * name,Bit32u flags) {
 		return false;
 	}
 
-	*file=new localFile(name,hand);
+	localFile * lf=new localFile(name,hand);
+#if defined(__WIIU__)
+	strcpy(lf->wb_hostpath,newname);
+	lf->wb_writable=hand_wr;
+#endif
+	*file=lf;
 	(*file)->flags=flags;  //for the inheritance flag and maybe check for others.
 //	(*file)->SetFileName(newname);
 	return true;
@@ -121,6 +154,9 @@ FILE * localDrive::GetSystemFilePtr(char const * const name, char const * const 
 	strcat(newname,name);
 	CROSS_FILENAME(newname);
 	dirCache.ExpandName(newname);
+#if defined(__WIIU__)
+	wb_drop(newname);
+#endif
 
 	return fopen_wrap(newname,type);
 }
@@ -140,6 +176,9 @@ bool localDrive::FileUnlink(char * name) {
 	strcat(newname,name);
 	CROSS_FILENAME(newname);
 	char *fullname = dirCache.GetExpandName(newname);
+#if defined(__WIIU__)
+	wb_drop(fullname);
+#endif
 	if (unlink(fullname)) {
 		//Unlink failed for some reason try finding it.
 		struct stat buffer;
@@ -164,6 +203,9 @@ bool localDrive::FileUnlink(char * name) {
 			}
 		}
 		if(!found_file) return false;
+#if defined(__WIIU__)
+		wb_drop(fullname);
+#endif
 		if (!unlink(fullname)) {
 			dirCache.DeleteEntry(newname);
 			return true;
@@ -188,6 +230,9 @@ bool localDrive::FindFirst(char * _dir,DOS_DTA & dta,bool fcb_findfirst) {
 	char end[2]={CROSS_FILESPLIT,0};
 	if (tempDir[strlen(tempDir)-1]!=CROSS_FILESPLIT) strcat(tempDir,end);
 	
+#if defined(__WIIU__)
+	wb_closeall();
+#endif
 	Bit16u id;
 	if (!dirCache.FindFirst(tempDir,id)) {
 		DOS_SetError(DOSERR_PATH_NOT_FOUND);
@@ -360,6 +405,9 @@ bool localDrive::Rename(char * oldname,char * newname) {
 	strcpy(newnew,basedir);
 	strcat(newnew,newname);
 	CROSS_FILENAME(newnew);
+#if defined(__WIIU__)
+	wb_closeall();
+#endif
 	int temp=rename(newold,dirCache.GetExpandName(newnew));
 	if (temp==0) dirCache.CacheOut(newnew);
 	return (temp==0);
@@ -392,6 +440,9 @@ bool localDrive::FileStat(const char* name, FileStat_Block * const stat_block) {
 	strcat(newname,name);
 	CROSS_FILENAME(newname);
 	dirCache.ExpandName(newname);
+#if defined(__WIIU__)
+	wb_drop(newname);
+#endif
 	struct stat temp_stat;
 	if(stat(newname,&temp_stat)!=0) return false;
 	/* Convert the stat to a FileStat */
@@ -420,6 +471,9 @@ bool localDrive::isRemovable(void) {
 }
 
 Bits localDrive::UnMount(void) { 
+#if defined(__WIIU__)
+	wb_closeall();
+#endif
 	delete this;
 	return 0; 
 }
@@ -508,7 +562,11 @@ bool localFile::Seek(Bit32u * pos,Bit32u type) {
 bool localFile::Close() {
 	// only close if one reference left
 	if (refCtr==1) {
+#if defined(__WIIU__)
+		if(fhandle && !(wb_hostpath[0] && wb_put(wb_hostpath,fhandle,wb_writable))) fclose(fhandle);
+#else
 		if(fhandle) fclose(fhandle);
+#endif
 		fhandle = 0;
 		open = false;
 	};
@@ -522,6 +580,10 @@ Bit16u localFile::GetInformation(void) {
 
 localFile::localFile(const char* _name, FILE * handle) {
 	fhandle=handle;
+#if defined(__WIIU__)
+	wb_hostpath[0]=0;
+	wb_writable=false;
+#endif
 	open=true;
 	UpdateDateTimeFromHost();
 

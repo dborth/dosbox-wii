@@ -1245,8 +1245,15 @@ public:
 		dos.version.minor=0;
 		dos.direct_output=false;
 		dos.internal_output=false;
+#if defined(__WIIU__)
+		TIMER_AddTickHandler(&DOS_WbCacheTick);
+#endif
 	}
 	~DOS(){
+#if defined(__WIIU__)
+		TIMER_DelTickHandler(&DOS_WbCacheTick);
+		DOS_WbCacheCloseAll();
+#endif
 		for (Bit16u i=0;i<DOS_DRIVES;i++) delete Drives[i];
 	}
 };

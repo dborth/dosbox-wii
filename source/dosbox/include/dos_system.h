@@ -119,6 +119,10 @@ private:
 
 class localFile : public DOS_File {
 public:
+#if defined(__WIIU__)
+	char wb_hostpath[CROSS_LEN];
+	bool wb_writable;
+#endif
 	localFile(const char* name, FILE * handle);
 	bool Read(Bit8u * data,Bit16u * size);
 	bool Write(Bit8u * data,Bit16u * size);
@@ -288,4 +292,8 @@ void DOS_AddDevice(DOS_Device * adddev);
 void DOS_DelDevice(DOS_Device * dev);
 
 void VFILE_Register(const char * name,Bit8u * data,Bit32u size);
+#if defined(__WIIU__)
+void DOS_WbCacheCloseAll(void);
+void DOS_WbCacheTick(void);
+#endif
 #endif
