@@ -42,7 +42,7 @@ static void FPU_FNSTCW(PhysPt addr){
 }
 
 static void FPU_FFREE(Bitu st) {
-	fpu.tags[st]=TAG_Empty;
+	FPU_SETTAG(st,TAG_Empty);
 }
 
 

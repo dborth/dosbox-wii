@@ -25,15 +25,15 @@ static void FPU_FINIT(void) {
 	FPU_SetCW(0x37F);
 	fpu.sw = 0;
 	TOP=FPU_GET_TOP();
-	fpu.tags[0] = TAG_Empty;
-	fpu.tags[1] = TAG_Empty;
-	fpu.tags[2] = TAG_Empty;
-	fpu.tags[3] = TAG_Empty;
-	fpu.tags[4] = TAG_Empty;
-	fpu.tags[5] = TAG_Empty;
-	fpu.tags[6] = TAG_Empty;
-	fpu.tags[7] = TAG_Empty;
-	fpu.tags[8] = TAG_Valid; // is only used by us
+	FPU_SETTAG(0, TAG_Empty);
+	FPU_SETTAG(1, TAG_Empty);
+	FPU_SETTAG(2, TAG_Empty);
+	FPU_SETTAG(3, TAG_Empty);
+	FPU_SETTAG(4, TAG_Empty);
+	FPU_SETTAG(5, TAG_Empty);
+	FPU_SETTAG(6, TAG_Empty);
+	FPU_SETTAG(7, TAG_Empty);
+	FPU_SETTAG(8, TAG_Valid); // is only used by us
 }
 
 static void FPU_FCLEX(void){
@@ -47,7 +47,7 @@ static void FPU_FNOP(void){
 static void FPU_PREP_PUSH(void){
 	TOP = (TOP - 1) &7;
 #if DB_FPU_STACK_CHECK_PUSH > DB_FPU_STACK_CHECK_NONE
-	if (GCC_UNLIKELY(fpu.tags[TOP] != TAG_Empty)) {
+	if (GCC_UNLIKELY(FPU_TAG(TOP) != TAG_Empty)) {
 #if DB_FPU_STACK_CHECK_PUSH == DB_FPU_STACK_CHECK_EXIT
 		E_Exit("FPU stack overflow");
 #else
@@ -63,7 +63,7 @@ static void FPU_PREP_PUSH(void){
 #endif
 	}
 #endif
-	fpu.tags[TOP] = TAG_Valid;
+	FPU_SETTAG(TOP, TAG_Valid);
 }
 
 static void FPU_PUSH(double in){
@@ -76,7 +76,7 @@ static void FPU_PUSH(double in){
 
 static void FPU_FPOP(void){
 #if DB_FPU_STACK_CHECK_POP > DB_FPU_STACK_CHECK_NONE
-	if (GCC_UNLIKELY(fpu.tags[TOP] != TAG_Empty)) {
+	if (GCC_UNLIKELY(FPU_TAG(TOP) != TAG_Empty)) {
 #if DB_FPU_STACK_CHECK_POP == DB_FPU_STACK_CHECK_EXIT
 		E_Exit("FPU stack underflow");
 #else
@@ -92,7 +92,7 @@ static void FPU_FPOP(void){
 #endif
 	}
 #endif
-	fpu.tags[TOP]=TAG_Empty;
+	FPU_SETTAG(TOP, TAG_Empty);
 	//maybe set zero in it as well
 	TOP = ((TOP+1)&7);
 //	LOG(LOG_FPU,LOG_ERROR)("popped from %d  %g off the stack",top,fpu.regs[top].d);
@@ -124,7 +124,58 @@ static double FROUND(double in){
 #define BIAS80 16383
 #define BIAS64 1023
 
-static Real64 FPU_FLD80(PhysPt addr) {
+static void FPU_ExactSet(Bitu slot, Bit64u mant, Bit16u se) {
+	FPU_SETREF(slot, 0);
+	Bit32u used = 0;
+	for (Bitu s = 0; s < 9; s++)
+		if (FPU_REF(s)) used |= 1u << (FPU_REF(s) - 1);
+	Bitu i = fpu.exact_next & 15;
+	while (used & (1u << i)) i = (i + 1) & 15;
+	fpu.exact_next = (Bit8u)(i + 1);
+	fpu.exact_pool[i].tag = (Bit64u)fpu.regs[slot].ll;
+	fpu.exact_pool[i].mant = mant;
+	fpu.exact_pool[i].se = se;
+	FPU_SETREF(slot, i + 1);
+}
+
+static INLINE void FPU_ExactClear(Bitu slot) {
+	FPU_SETREF(slot, 0);
+}
+
+static bool FPU_ExactGet(Bitu slot, Bit64u &mant, Bit16u &se) {
+	Bitu r = FPU_REF(slot);
+	if (!r || fpu.exact_pool[r - 1].tag != (Bit64u)fpu.regs[slot].ll) return false;
+	mant = fpu.exact_pool[r - 1].mant;
+	se = fpu.exact_pool[r - 1].se;
+	return true;
+}
+
+static void FPU_ExactSetInt(Bitu slot, Bit64s v) {
+	Bit64u a = (v < 0) ? (Bit64u)0 - (Bit64u)v : (Bit64u)v;
+	if (a <= (LONGTYPE(1) << 53)) { FPU_ExactClear(slot); return; }
+	Bitu sh = 0;
+	while (!(a & LONGTYPE(0x8000000000000000))) { a <<= 1; sh++; }
+	FPU_ExactSet(slot, a, (Bit16u)(((v < 0) ? 0x8000 : 0) | (BIAS80 + 63 - sh)));
+}
+
+static bool FPU_ExactGetInt(Bitu slot, Bit64s &v) {
+	Bit64u mant; Bit16u se;
+	if (!FPU_ExactGet(slot, mant, se)) return false;
+	Bits e = (Bits)(se & 0x7fff) - BIAS80;
+	if (e < 0 || e > 63) return false;
+	if (e < 63 && (mant << (e + 1)) != 0) return false;	/* fraction */
+	Bit64u a = (e == 63) ? mant : (mant >> (63 - e));
+	if (se & 0x8000) {
+		if (a > LONGTYPE(0x8000000000000000)) return false;
+		v = (Bit64s)((Bit64u)0 - a);
+	} else {
+		if (a > LONGTYPE(0x7fffffffffffffff)) return false;
+		v = (Bit64s)a;
+	}
+	return true;
+}
+
+static void FPU_FLD80(PhysPt addr,Bitu slot) {
 	struct {
 		Bit16s begin;
 		FPU_Reg eind;
@@ -146,7 +197,11 @@ static Real64 FPU_FLD80(PhysPt addr) {
 		//Detect INF and -INF (score 3.11 when drawing a slur.)
 		result.d = sign?-HUGE_VAL:HUGE_VAL;
 	}
-	return result.d;
+	fpu.regs[slot].d = result.d;
+	if ((test.eind.ll & 0x7ff) != 0 || (exp64 > 1023 || exp64 < -1022))
+		FPU_ExactSet(slot, (Bit64u)test.eind.ll, (Bit16u)test.begin);
+	else
+		FPU_ExactClear(slot);
 
 	//mant64= test.mant80/2***64    * 2 **53 
 }
@@ -156,6 +211,13 @@ static void FPU_ST80(PhysPt addr,Bitu reg) {
 		Bit16s begin;
 		FPU_Reg eind;
 	} test;
+	Bit64u xm; Bit16u xse;
+	if (FPU_ExactGet(reg, xm, xse)) {
+		mem_writed(addr,(Bit32u)xm);
+		mem_writed(addr+4,(Bit32u)(xm >> 32));
+		mem_writew(addr+8,xse);
+		return;
+	}
 	Bit64s sign80 = (fpu.regs[reg].ll&LONGTYPE(0x8000000000000000))?1:0;
 	Bit64s exp80 =  fpu.regs[reg].ll&LONGTYPE(0x7ff0000000000000);
 	Bit64s exp80final = (exp80>>52);
@@ -190,7 +252,7 @@ static void FPU_FLD_F64(PhysPt addr,Bitu store_to) {
 }
 
 static void FPU_FLD_F80(PhysPt addr) {
-	fpu.regs[TOP].d = FPU_FLD80(addr);
+	FPU_FLD80(addr,TOP);
 }
 
 static void FPU_FLD_I16(PhysPt addr,Bitu store_to) {
@@ -208,6 +270,7 @@ static void FPU_FLD_I64(PhysPt addr,Bitu store_to) {
 	blah.l.lower = mem_readd(addr);
 	blah.l.upper = mem_readd(addr+4);
 	fpu.regs[store_to].d = static_cast<Real64>(blah.ll);
+	FPU_ExactSetInt(store_to, blah.ll);
 }
 
 static void FPU_FBLD(PhysPt addr,Bitu store_to) {
@@ -229,6 +292,13 @@ static void FPU_FBLD(PhysPt addr,Bitu store_to) {
 	temp += ( (in&0xf) * base );
 	if(in&0x80) temp *= -1.0;
 	fpu.regs[store_to].d = temp;
+	Bit64u top = (Bit64u)(in&0xf);
+	if (top <= 9 && val <= LONGTYPE(0x7fffffffffffffff) - top * LONGTYPE(1000000000000000000)) {
+		Bit64s exact = (Bit64s)(val + top * LONGTYPE(1000000000000000000));
+		FPU_ExactSetInt(store_to, (in&0x80) ? -exact : exact);
+	} else {
+		FPU_ExactClear(store_to);
+	}
 }
 
 
@@ -275,7 +345,11 @@ static void FPU_FST_I32(PhysPt addr) {
 
 static void FPU_FST_I64(PhysPt addr) {
 	FPU_Reg blah;
-	blah.ll = static_cast<Bit64s>(FROUND(fpu.regs[TOP].d));
+	Bit64s exact;
+	if (FPU_ExactGetInt(TOP, exact))
+		blah.ll = exact;
+	else
+		blah.ll = static_cast<Bit64s>(FROUND(fpu.regs[TOP].d));
 	mem_writed(addr,blah.l.lower);
 	mem_writed(addr+4,blah.l.upper);
 }
@@ -283,6 +357,17 @@ static void FPU_FST_I64(PhysPt addr) {
 static void FPU_FBST(PhysPt addr) {
 	FPU_Reg val = fpu.regs[TOP];
 	bool sign = false;
+	Bit64s exact;
+	if (FPU_ExactGetInt(TOP, exact)) {
+		Bit64u a = (exact < 0) ? (Bit64u)0 - (Bit64u)exact : (Bit64u)exact;
+		for (Bitu i = 0; i < 9; i++) {
+			Bitu p = (Bitu)(a % 10); a /= 10;
+			p |= (Bitu)(a % 10) << 4; a /= 10;
+			mem_writeb(addr+i,p);
+		}
+		mem_writeb(addr+9,(Bitu)(a % 10) | ((exact < 0) ? 0x80 : 0));
+		return;
+	}
 	if(fpu.regs[TOP].ll & LONGTYPE(0x8000000000000000)) { //sign
 		sign=true;
 		val.d=-val.d;
@@ -386,23 +471,23 @@ static void FPU_FSUBR(Bitu st, Bitu other){
 }
 
 static void FPU_FXCH(Bitu st, Bitu other){
-	FPU_Tag tag = fpu.tags[other];
+	Bit32u tw = fpu.tagref[other];
 	FPU_Reg reg = fpu.regs[other];
-	fpu.tags[other] = fpu.tags[st];
+	fpu.tagref[other] = fpu.tagref[st];
 	fpu.regs[other] = fpu.regs[st];
-	fpu.tags[st] = tag;
+	fpu.tagref[st] = tw;
 	fpu.regs[st] = reg;
 }
 
 static void FPU_FST(Bitu st, Bitu other){
-	fpu.tags[other] = fpu.tags[st];
+	fpu.tagref[other] = fpu.tagref[st];
 	fpu.regs[other] = fpu.regs[st];
 }
 
 
 static void FPU_FCOM(Bitu st, Bitu other){
-	if(((fpu.tags[st] != TAG_Valid) && (fpu.tags[st] != TAG_Zero)) || 
-		((fpu.tags[other] != TAG_Valid) && (fpu.tags[other] != TAG_Zero))){
+	if(((FPU_TAG(st) != TAG_Valid) && (FPU_TAG(st) != TAG_Zero)) || 
+		((FPU_TAG(other) != TAG_Valid) && (FPU_TAG(other) != TAG_Zero))){
 		FPU_SET_C3(1);FPU_SET_C2(1);FPU_SET_C0(1);return;
 	}
 	if(fpu.regs[st].d == fpu.regs[other].d){
@@ -464,7 +549,7 @@ static void FPU_FXAM(void){
 	{
 		FPU_SET_C1(0);
 	}
-	if(fpu.tags[TOP] == TAG_Empty)
+	if(FPU_TAG(TOP) == TAG_Empty)
 	{
 		FPU_SET_C3(1);FPU_SET_C2(0);FPU_SET_C0(1);
 		return;
@@ -548,7 +633,7 @@ static void FPU_FRSTOR(PhysPt addr){
 	FPU_FLDENV(addr);
 	Bitu start = (cpu.code.big?28:14);
 	for(Bitu i = 0;i < 8;i++){
-		fpu.regs[STV(i)].d = FPU_FLD80(addr+start);
+		FPU_FLD80(addr+start,STV(i));
 		start += 10;
 	}
 }
@@ -612,7 +697,7 @@ static void FPU_FLDLN2(void){
 static void FPU_FLDZ(void){
 	FPU_PREP_PUSH();
 	fpu.regs[TOP].d = 0.0;
-	fpu.tags[TOP] = TAG_Zero;
+	FPU_SETTAG(TOP, TAG_Zero);
 }
 
 

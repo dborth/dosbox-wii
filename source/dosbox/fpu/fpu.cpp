@@ -37,7 +37,7 @@ void FPU_FLDCW(PhysPt addr){
 Bit16u FPU_GetTag(void){
 	Bit16u tag=0;
 	for(Bitu i=0;i<8;i++)
-		tag |= ( (fpu.tags[i]&3) <<(2*i));
+		tag |= ( (FPU_TAG(i)&3) <<(2*i));
 	return tag;
 }
 
@@ -476,7 +476,7 @@ void FPU_ESC5_Normal(Bitu rm) {
 	Bitu sub=(rm & 7);
 	switch(group){
 	case 0x00: /* FFREE STi */
-		fpu.tags[STV(sub)]=TAG_Empty;
+		FPU_SETTAG(STV(sub), TAG_Empty);
 		break;
 	case 0x01: /* FXCH STi*/
 		FPU_FXCH(TOP,STV(sub));
@@ -594,7 +594,7 @@ void FPU_ESC7_Normal(Bitu rm) {
 	Bitu sub=(rm & 7);
 	switch (group){
 	case 0x00: /* FFREEP STi*/
-		fpu.tags[STV(sub)]=TAG_Empty;
+		FPU_SETTAG(STV(sub), TAG_Empty);
 		FPU_FPOP();
 		break;
 	case 0x01: /* FXCH STi*/

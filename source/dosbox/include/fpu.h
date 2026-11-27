@@ -88,11 +88,17 @@ enum FPU_Round {
 typedef struct FPU_rec {
 	FPU_Reg		regs[9];
 	FPU_P_Reg	p_regs[9];
-	FPU_Tag		tags[9];
+	Bit32u		tagref[9];
 	Bit16u		cw,cw_mask_all;
 	Bit16u		sw;
 	Bit32u		top;
 	FPU_Round	round;
+	struct {
+		Bit64u tag;
+		Bit64u mant;
+		Bit16u se;
+	} exact_pool[16];
+	Bit8u		exact_next;
 } FPU_rec;
 
 
@@ -110,12 +116,23 @@ extern FPU_rec fpu;
 #define STV(i)  ( (fpu.top+ (i) ) & 7 )
 
 
+#define FPU_TAGREF_TAG_MASK 0x3u
+#define FPU_TAGREF_REF_SHIFT 8
+#define FPU_TAGREF_REF_MASK (0xffu << FPU_TAGREF_REF_SHIFT)
+typedef char fpu_tagref_size_check[(sizeof(((FPU_rec*)0)->tagref[0]) == 4) ? 1 : -1];
+typedef char fpu_tagref_tag_check[(TAG_Valid <= 3 && TAG_Zero <= 3 && TAG_Weird <= 3 && TAG_Empty <= 3) ? 1 : -1];
+typedef char fpu_tagref_pool_check[(sizeof(((FPU_rec*)0)->exact_pool) / sizeof(((FPU_rec*)0)->exact_pool[0]) < 256) ? 1 : -1];
+#define FPU_TAG(i)        (static_cast<FPU_Tag>(fpu.tagref[i] & FPU_TAGREF_TAG_MASK))
+#define FPU_SETTAG(i, t)  (fpu.tagref[i] = static_cast<Bit32u>(t))
+#define FPU_REF(i)        ((fpu.tagref[i] & FPU_TAGREF_REF_MASK) >> FPU_TAGREF_REF_SHIFT)
+#define FPU_SETREF(i, r)  (fpu.tagref[i] = (fpu.tagref[i] & ~FPU_TAGREF_REF_MASK) | (static_cast<Bit32u>(r) << FPU_TAGREF_REF_SHIFT))
+
 Bit16u FPU_GetTag(void);
 void FPU_FLDCW(PhysPt addr);
 
 static INLINE void FPU_SetTag(Bit16u tag){
 	for(Bitu i=0;i<8;i++)
-		fpu.tags[i] = static_cast<FPU_Tag>((tag >>(2*i))&3);
+		fpu.tagref[i] = (fpu.tagref[i] & ~FPU_TAGREF_TAG_MASK) | ((tag >> (2*i)) & 3);
 }
 
 static INLINE void FPU_SetCW(Bitu word){
