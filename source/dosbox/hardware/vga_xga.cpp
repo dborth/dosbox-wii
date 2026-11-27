@@ -20,6 +20,7 @@
 #include <string.h>
 #include "dosbox.h"
 #include "inout.h"
+#include "mem.h"
 #include "vga.h"
 #include <math.h>
 #include <stdio.h>
@@ -147,15 +148,15 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 			break;
 		case M_LIN15:
 			if (GCC_UNLIKELY(memaddr*2 >= vga.vmemsize)) break;
-			((Bit16u*)(vga.mem.linear))[memaddr] = (Bit16u)(c&0x7fff);
+			host_writew(&vga.mem.linear[memaddr*2], (Bit16u)(c&0x7fff));
 			break;
 		case M_LIN16:
 			if (GCC_UNLIKELY(memaddr*2 >= vga.vmemsize)) break;
-			((Bit16u*)(vga.mem.linear))[memaddr] = (Bit16u)(c&0xffff);
+			host_writew(&vga.mem.linear[memaddr*2], (Bit16u)(c&0xffff));
 			break;
 		case M_LIN32:
 			if (GCC_UNLIKELY(memaddr*4 >= vga.vmemsize)) break;
-			((Bit32u*)(vga.mem.linear))[memaddr] = c;
+			host_writed(&vga.mem.linear[memaddr*4], c);
 			break;
 		default:
 			break;
@@ -173,10 +174,10 @@ Bitu XGA_GetPoint(Bitu x, Bitu y) {
 	case M_LIN15:
 	case M_LIN16:
 		if (GCC_UNLIKELY(memaddr*2 >= vga.vmemsize)) break;
-		return ((Bit16u*)(vga.mem.linear))[memaddr];
+		return host_readw(&vga.mem.linear[memaddr*2]);
 	case M_LIN32:
 		if (GCC_UNLIKELY(memaddr*4 >= vga.vmemsize)) break;
-		return ((Bit32u*)(vga.mem.linear))[memaddr];
+		return host_readd(&vga.mem.linear[memaddr*4]);
 	default:
 		break;
 	}
