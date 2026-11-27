@@ -113,6 +113,20 @@ static struct {
 	PF_Entry entries[PF_QUEUESIZE];
 } pf_queue;
 
+static PhysPt s_ram_top = 0;
+static INLINE Bit32u PAGING_ReadTableEntry(PhysPt addr) {
+	if (GCC_UNLIKELY(!s_ram_top)) s_ram_top = (PhysPt)MEM_TotalPages() * 4096u;
+	if (GCC_UNLIKELY(addr >= s_ram_top)) return 0;
+	return phys_readd(addr);
+}
+static INLINE void PAGING_WriteTableEntry(PhysPt addr,Bit32u val) {
+	if (GCC_UNLIKELY(!s_ram_top)) s_ram_top = (PhysPt)MEM_TotalPages() * 4096u;
+	if (GCC_UNLIKELY(addr >= s_ram_top)) return;
+	phys_writed(addr,val);
+}
+#define phys_readd(_A) PAGING_ReadTableEntry(_A)
+#define phys_writed(_A,_V) PAGING_WriteTableEntry(_A,_V)
+
 static Bits PageFaultCore(void) {
 	CPU_CycleLeft+=CPU_Cycles;
 	CPU_Cycles=1;
