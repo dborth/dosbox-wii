@@ -34,6 +34,10 @@
 #include "bios.h"
 #include "bios_disk.h"
 
+#if C_FDC
+extern bool fdc_takes_port_3F7(void);
+#endif
+
 #ifdef _MSC_VER
 # define MIN(a,b) ((a) < (b) ? (a) : (b))
 #else
@@ -1992,8 +1996,14 @@ void IDEController::install_io_port(){
         WriteHandlerAlt[0].Install(alt_io,ide_altio_w,IO_MA);
         ReadHandlerAlt[0].Install(alt_io,ide_altio_r,IO_MA);
 
-        WriteHandlerAlt[1].Install(alt_io+1u,ide_altio_w,IO_MA);
-        ReadHandlerAlt[1].Install(alt_io+1u,ide_altio_r,IO_MA);
+#if C_FDC
+        if (!(alt_io == 0x3F6 && fdc_takes_port_3F7())) {
+#endif
+            WriteHandlerAlt[1].Install(alt_io+1u,ide_altio_w,IO_MA);
+            ReadHandlerAlt[1].Install(alt_io+1u,ide_altio_r,IO_MA);
+#if C_FDC
+        }
+#endif
     }
 }
 
