@@ -22,8 +22,13 @@
 #include <stddef.h>
 #include "video.h"
 
+#ifdef __WIIU__
+#define SCALER_MAXWIDTH		1280
+#define SCALER_MAXHEIGHT	1024
+#else
 #define SCALER_MAXWIDTH		640
 #define SCALER_MAXHEIGHT	480
+#endif
 
 typedef enum {
 	scalerMode8, scalerMode15, scalerMode16, scalerMode32

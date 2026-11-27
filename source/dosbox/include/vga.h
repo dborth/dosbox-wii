@@ -32,9 +32,13 @@
 /* Size of vga.fastmem, the one byte per pixel copy of 16 colour planar (and
  * chain4 compatible) video memory that the display reads. A plane of a real VGA
  * is 64 KB: 8 pixels per address makes that 512 KB. Planar modes that reach
- * further than that are SVGA banked modes above 800x600, which this build
- * cannot display (SCALER_MAXWIDTH). Writes past the end are not copied. */
+ * further than that are SVGA banked modes above 800x600, which only the Wii U
+ * build can display (SCALER_MAXWIDTH). Writes past the end are not copied. */
+#ifdef __WIIU__
+#define VGA_FASTMEM_SIZE	(2048*1024)
+#else
 #define VGA_FASTMEM_SIZE	(512*1024)
+#endif
 
 class PageHandler;
 
