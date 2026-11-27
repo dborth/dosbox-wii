@@ -89,6 +89,11 @@ Bitu PAGING_GetDirBase(void);
 void PAGING_SetDirBase(Bitu cr3);
 void PAGING_InitTLB(void);
 void PAGING_ClearTLB(void);
+void PAGING_ClearTLBKeepJC(void);
+bool PAGING_RangeIdentity(Bitu lin_page,Bitu count);
+void PAGING_UnlinkPhysAliases(Bitu phys_page,Bitu except_lin_page);
+bool PAGING_IdentityMapped(void);
+bool PAGING_A0Identity(void);
 
 void PAGING_LinkPage(Bitu lin_page,Bitu phys_page);
 void PAGING_LinkPage_ReadOnly(Bitu lin_page,Bitu phys_page);
@@ -245,6 +250,8 @@ struct PagingBlock {
 	} links;
 	Bit32u		firstmb[LINK_START];
 	bool		enabled;
+	bool		identity_mapped;
+	Bitu		identity_cr3;
 };
 
 extern PagingBlock paging; 

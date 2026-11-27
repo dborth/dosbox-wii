@@ -188,6 +188,7 @@ static void write_p3cf(Bitu port,Bitu val,Bitu iolen) {
 		LOG(LOG_VGAMISC,LOG_NORMAL)("VGA:3CF:Write %2X to illegal index %2X",val,gfx(index));
 		break;
 	}
+	WIIU_VGA_Fastwrite_Refresh();
 }
 
 static Bitu read_p3cf(Bitu port,Bitu iolen) {

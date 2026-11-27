@@ -68,6 +68,36 @@ static struct MemoryBlock {
 
 HostPt MemBase;
 
+extern bool do_pse;
+static INLINE PhysPt LinToPhysNoFault(PhysPt lin) {
+	if (!paging.enabled)
+		return (lin < (Bit64u)MEM_TotalPages()*4096u) ? lin : ~(PhysPt)0;
+	Bitu lp=lin>>12;
+	PhysPt dir_addr=(paging.base.page<<12)+(lp>>10)*4;
+	if ((Bit64u)dir_addr+4u >= (Bit64u)MEM_TotalPages()*4096u) return ~(PhysPt)0;
+	Bit32u pde=phys_readd(dir_addr);
+	if (!(pde&1)) return ~(PhysPt)0;
+	if (do_pse && (pde&0x80))
+		return ((pde&0xFFC00000u)|(lin&0x3fffffu));
+	PhysPt tbl_addr=(pde&0xFFFFF000u)+(lp&0x3ff)*4;
+	if ((Bit64u)tbl_addr+4u >= (Bit64u)MEM_TotalPages()*4096u) return ~(PhysPt)0;
+	Bit32u pte=phys_readd(tbl_addr);
+	if (!(pte&1)) return ~(PhysPt)0;
+	return (pte&0xFFFFF000u)+(lin&0xfffu);
+}
+bool MEM_LinReadableNoFault(PhysPt lin,bool user) {
+	if (!paging.enabled) return LinToPhysNoFault(lin)!=~(PhysPt)0;
+	Bitu lp=lin>>12;
+	PhysPt dir_addr=(paging.base.page<<12)+(lp>>10)*4;
+	if ((Bit64u)dir_addr+4u >= (Bit64u)MEM_TotalPages()*4096u) return false;
+	Bit32u pde=phys_readd(dir_addr);
+	if (!(pde&1) || (user && !(pde&4))) return false;
+	if (do_pse && (pde&0x80)) return true;
+	PhysPt tbl_addr=(pde&0xFFFFF000u)+(lp&0x3ff)*4;
+	if ((Bit64u)tbl_addr+4u >= (Bit64u)MEM_TotalPages()*4096u) return false;
+	Bit32u pte=phys_readd(tbl_addr);
+	return (pte&1) && (!user || (pte&4));
+}
 class IllegalPageHandler : public PageHandler {
 public:
 	IllegalPageHandler() {

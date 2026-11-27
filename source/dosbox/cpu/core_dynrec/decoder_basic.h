@@ -118,6 +118,9 @@ static struct DynDecode {
 		Bitu first;		// page number 
 	} page;
 
+	bool page_abort;
+	Bit8u * op_cache_pos;
+
 	// modrm state of the current instruction (if used)
 	struct {
 //		Bitu val;
@@ -125,8 +128,25 @@ static struct DynDecode {
 		Bitu rm;
 		Bitu reg;
 	} modrm;
+
+#define CC_FUSION_NONE ((Bitu)~0u)
+	Bitu cc_fusion_op;
+	Bit8u cc_fusion_width;
+	Bitu cc_fusion_cycle;
+	Bit8u* cc_fusion_call_pos;
+
+	bool ds_local_valid;
+
+	Bit8u * loop_head_pos;
+	Bitu    loop_head_cycles;
+	bool    backedge_taken;
+	bool    jmp_followed;
+	Bit8u   mem_cls;
 } decode;
 
+#define DECODE_FLAT()     (decode.mem_cls ? decode.mem_cls == 1 : !paging.enabled)
+#define DECODE_IDENTITY() (decode.mem_cls ? decode.mem_cls == 2 \
+                           : (paging.enabled && PAGING_IdentityMapped()))
 
 static bool MakeCodePage(Bitu lin_addr,CodePageHandlerDynRec * &cph) {
 	Bit8u rdval;
@@ -197,18 +217,50 @@ static bool MakeCodePage(Bitu lin_addr,CodePageHandlerDynRec * &cph) {
 	cpagehandler->SetupAt(phys_page,handler);
 	MEM_SetPageHandler(phys_page,1,cpagehandler);
 	PAGING_UnlinkPages(lin_page,1);
+#if defined(__WIIU__)
+	if (paging.enabled) {
+		PAGING_UnlinkPhysAliases(phys_page,lin_page);
+	}
+#endif
 	cph=cpagehandler;
 	return false;
 }
 
+static Bit8u decode_dead_wmap[8192];
+static Bit8u decode_dead_invmap[8192];
+
+static bool decode_make_code_page(Bitu faddr,CodePageHandlerDynRec * &cph) {
+	if (GCC_UNLIKELY(MakeCodePage(faddr,cph))) {
+		if (GCC_UNLIKELY(MakeCodePage(faddr,cph))) return false;
+	}
+	return cph != 0;
+}
+
+static bool decode_nextpage_ok(void) {
+	Bitu faddr=(decode.page.first+1) << 12;
+	CodePageHandlerDynRec * np=0;
+	if (!MEM_LinReadableNoFault((PhysPt)faddr,cpu.cpl==3)) return false;
+	mem_readb(faddr);
+	if (GCC_UNLIKELY(MakeCodePage(faddr,np)))
+		(void)MakeCodePage(faddr,np);
+	return np != 0;
+}
+
 static void decode_advancepage(void) {
+	if (GCC_UNLIKELY(decode.page_abort)) return;
 	// Advance to the next page
 	decode.active_block->page.end=4095;
 	// trigger possible page fault here
 	decode.page.first++;
 	Bitu faddr=decode.page.first << 12;
 	mem_readb(faddr);
-	MakeCodePage(faddr,decode.page.code);
+	if (GCC_UNLIKELY(!decode_make_code_page(faddr,decode.page.code))) {
+		decode.page_abort=true;
+		decode.page.wmap=decode_dead_wmap;
+		decode.page.invmap=decode_dead_invmap;
+		decode.page.index=0;
+		return;
+	}
 	CacheBlockDynRec * newblock=cache_getblock();
 	decode.active_block->crossblock=newblock;
 	newblock->crossblock=decode.active_block;
@@ -222,6 +274,7 @@ static void decode_advancepage(void) {
 
 // fetch the next byte of the instruction stream
 static Bit8u decode_fetchb(void) {
+	if (GCC_UNLIKELY(decode.page_abort)) return 0;
 	if (GCC_UNLIKELY(decode.page.index>=4096)) {
 		decode_advancepage();
 	}
@@ -387,88 +440,138 @@ static void INLINE dyn_get_modrm(void) {
 	decode.modrm.rm=(val & 7);
 }
 
-
-#ifdef DRC_USE_SEGS_ADDR
+#define DYN_EA_SEG_SS do { seg_base=DRC_SEG_SS; } while(0)
 
 #define MOV_SEG_VAL_TO_HOST_REG(host_reg, seg_index) gen_mov_seg16_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_SEG_VAL(seg_index)) - (DRC_PTR_SIZE_IM)(&Segs))
 
-#define MOV_SEG_PHYS_TO_HOST_REG(host_reg, seg_index) gen_mov_seg32_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_SEG_PHYS(seg_index)) - (DRC_PTR_SIZE_IM)(&Segs))
-#define ADD_SEG_PHYS_TO_HOST_REG(host_reg, seg_index) gen_add_seg32_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_SEG_PHYS(seg_index)) - (DRC_PTR_SIZE_IM)(&Segs))
+static void INLINE dyn_ds_local_load(void) {
+	if (!decode.ds_local_valid) {
+		gen_mov_seg32_to_reg(FC_SEG_DS,
+			(DRC_PTR_SIZE_IM)(DRCD_SEG_PHYS(DRC_SEG_DS)) - (DRC_PTR_SIZE_IM)(&Segs));
+		decode.ds_local_valid = true;
+	}
+}
+static void INLINE dyn_mov_seg_phys_to_host(HostReg host_reg, Bitu seg_index) {
+	if (seg_index == DRC_SEG_DS) {
+		dyn_ds_local_load();
+		gen_mov_regs(host_reg, FC_SEG_DS);
+	}
+	else gen_mov_seg32_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_SEG_PHYS(seg_index)) - (DRC_PTR_SIZE_IM)(&Segs));
+}
+static void INLINE dyn_add_seg_phys_to_host(HostReg host_reg, Bitu seg_index) {
+	if (seg_index == DRC_SEG_DS) {
+		dyn_ds_local_load();
+		gen_add_regs(host_reg, FC_SEG_DS);
+	}
+	else gen_add_seg32_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_SEG_PHYS(seg_index)) - (DRC_PTR_SIZE_IM)(&Segs));
+}
+#define MOV_SEG_PHYS_TO_HOST_REG(host_reg, seg_index) dyn_mov_seg_phys_to_host(host_reg, seg_index)
+#define ADD_SEG_PHYS_TO_HOST_REG(host_reg, seg_index) dyn_add_seg_phys_to_host(host_reg, seg_index)
 
-#else
 
-#define MOV_SEG_VAL_TO_HOST_REG(host_reg, seg_index) gen_mov_word_to_reg(host_reg,DRCD_SEG_VAL(seg_index),false)
 
-#define MOV_SEG_PHYS_TO_HOST_REG(host_reg, seg_index) gen_mov_word_to_reg(host_reg,DRCD_SEG_PHYS(seg_index),true)
-#define ADD_SEG_PHYS_TO_HOST_REG(host_reg, seg_index) gen_add(host_reg,DRCD_SEG_PHYS(seg_index))
 
+static inline HostReg dynrec_regmap_host(Bitu reg_index) {
+	switch(reg_index) {
+#if defined(FC_REGMAP_EAX)
+		case 0: return FC_REGMAP_EAX;
 #endif
-
-
-#ifdef DRC_USE_REGS_ADDR
-
-#define MOV_REG_VAL_TO_HOST_REG(host_reg, reg_index) gen_mov_regval32_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_VAL(reg_index)) - (DRC_PTR_SIZE_IM)(&cpu_regs))
-#define ADD_REG_VAL_TO_HOST_REG(host_reg, reg_index) gen_add_regval32_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_VAL(reg_index)) - (DRC_PTR_SIZE_IM)(&cpu_regs))
-
-#define MOV_REG_WORD16_TO_HOST_REG(host_reg, reg_index) gen_mov_regval16_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_WORD(reg_index,false)) - (DRC_PTR_SIZE_IM)(&cpu_regs))
-#define MOV_REG_WORD32_TO_HOST_REG(host_reg, reg_index) gen_mov_regval32_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_WORD(reg_index,true)) - (DRC_PTR_SIZE_IM)(&cpu_regs))
-#define MOV_REG_WORD_TO_HOST_REG(host_reg, reg_index, dword) gen_mov_regword_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_WORD(reg_index,dword)) - (DRC_PTR_SIZE_IM)(&cpu_regs), dword)
-
-#define MOV_REG_WORD16_FROM_HOST_REG(host_reg, reg_index) gen_mov_regval16_from_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_WORD(reg_index,false)) - (DRC_PTR_SIZE_IM)(&cpu_regs))
-#define MOV_REG_WORD32_FROM_HOST_REG(host_reg, reg_index) gen_mov_regval32_from_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_WORD(reg_index,true)) - (DRC_PTR_SIZE_IM)(&cpu_regs))
-#define MOV_REG_WORD_FROM_HOST_REG(host_reg, reg_index, dword) gen_mov_regword_from_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_WORD(reg_index,dword)) - (DRC_PTR_SIZE_IM)(&cpu_regs), dword)
-
-#define MOV_REG_BYTE_TO_HOST_REG_LOW(host_reg, reg_index, high_byte) gen_mov_regbyte_to_reg_low(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_BYTE(reg_index,high_byte)) - (DRC_PTR_SIZE_IM)(&cpu_regs))
-#define MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(host_reg, reg_index, high_byte) gen_mov_regbyte_to_reg_low_canuseword(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_BYTE(reg_index,high_byte)) - (DRC_PTR_SIZE_IM)(&cpu_regs))
-#define MOV_REG_BYTE_FROM_HOST_REG_LOW(host_reg, reg_index, high_byte) gen_mov_regbyte_from_reg_low(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_BYTE(reg_index,high_byte)) - (DRC_PTR_SIZE_IM)(&cpu_regs))
-
-#else
-
-#define MOV_REG_VAL_TO_HOST_REG(host_reg, reg_index) gen_mov_word_to_reg(host_reg,DRCD_REG_VAL(reg_index),true)
-#define ADD_REG_VAL_TO_HOST_REG(host_reg, reg_index) gen_add(host_reg,DRCD_REG_VAL(reg_index))
-
-#define MOV_REG_WORD16_TO_HOST_REG(host_reg, reg_index) gen_mov_word_to_reg(host_reg,DRCD_REG_WORD(reg_index,false),false)
-#define MOV_REG_WORD32_TO_HOST_REG(host_reg, reg_index) gen_mov_word_to_reg(host_reg,DRCD_REG_WORD(reg_index,true),true)
-#define MOV_REG_WORD_TO_HOST_REG(host_reg, reg_index, dword) gen_mov_word_to_reg(host_reg,DRCD_REG_WORD(reg_index,dword),dword)
-
-#define MOV_REG_WORD16_FROM_HOST_REG(host_reg, reg_index) gen_mov_word_from_reg(host_reg,DRCD_REG_WORD(reg_index,false),false)
-#define MOV_REG_WORD32_FROM_HOST_REG(host_reg, reg_index) gen_mov_word_from_reg(host_reg,DRCD_REG_WORD(reg_index,true),true)
-#define MOV_REG_WORD_FROM_HOST_REG(host_reg, reg_index, dword) gen_mov_word_from_reg(host_reg,DRCD_REG_WORD(reg_index,dword),dword)
-
-#define MOV_REG_BYTE_TO_HOST_REG_LOW(host_reg, reg_index, high_byte) gen_mov_byte_to_reg_low(host_reg,DRCD_REG_BYTE(reg_index,high_byte))
-#define MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(host_reg, reg_index, high_byte) gen_mov_byte_to_reg_low_canuseword(host_reg,DRCD_REG_BYTE(reg_index,high_byte))
-#define MOV_REG_BYTE_FROM_HOST_REG_LOW(host_reg, reg_index, high_byte) gen_mov_byte_from_reg_low(host_reg,DRCD_REG_BYTE(reg_index,high_byte))
-
+#if defined(FC_REGMAP_ECX)
+		case 1: return FC_REGMAP_ECX;
 #endif
+#if defined(FC_REGMAP_EDX)
+		case 2: return FC_REGMAP_EDX;
+#endif
+#if defined(FC_REGMAP_EBX)
+		case 3: return FC_REGMAP_EBX;
+#endif
+		default: return HOST_NONE;
+	}
+}
+
+static inline void dyn_regmap_mov32_to_host(HostReg host_reg, Bitu reg_index) {
+	HostReg mr = dynrec_regmap_host(reg_index);
+	if (mr != HOST_NONE) gen_mov_regs(host_reg, mr);
+	else gen_mov_regval32_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_WORD(reg_index,true)) - (DRC_PTR_SIZE_IM)(&cpu_regs));
+}
+
+static inline void dyn_regmap_mov32_from_host(HostReg host_reg, Bitu reg_index) {
+	HostReg mr = dynrec_regmap_host(reg_index);
+	if (mr != HOST_NONE) {
+		gen_mov_regs(mr, host_reg);
+	}
+	else {
+		gen_mov_regval32_from_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_WORD(reg_index,true)) - (DRC_PTR_SIZE_IM)(&cpu_regs));
+	}
+}
+
+static inline void dyn_regmap_add32_to_host(HostReg host_reg, Bitu reg_index) {
+	HostReg mr = dynrec_regmap_host(reg_index);
+	if (mr != HOST_NONE) gen_add_regs(host_reg, mr);
+	else gen_add_regval32_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_VAL(reg_index)) - (DRC_PTR_SIZE_IM)(&cpu_regs));
+}
+
+#define MOV_REG_VAL_TO_HOST_REG(host_reg, reg_index) dyn_regmap_mov32_to_host(host_reg, reg_index)
+#define ADD_REG_VAL_TO_HOST_REG(host_reg, reg_index) dyn_regmap_add32_to_host(host_reg, reg_index)
+
+#define MOV_REG_WORD32_TO_HOST_REG(host_reg, reg_index) dyn_regmap_mov32_to_host(host_reg, reg_index)
+
+#define MOV_REG_WORD32_FROM_HOST_REG(host_reg, reg_index) dyn_regmap_mov32_from_host(host_reg, reg_index)
+
+static inline void dyn_regmap_mov16_to_host(HostReg host_reg, Bitu reg_index) {
+	HostReg mr = dynrec_regmap_host(reg_index);
+	if (mr != HOST_NONE)
+		gen_regmap_extract16(host_reg, mr);
+	else
+		gen_mov_regval16_to_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_WORD(reg_index,false)) - (DRC_PTR_SIZE_IM)(&cpu_regs));
+}
+static inline void dyn_regmap_mov16_from_host(HostReg host_reg, Bitu reg_index) {
+	HostReg mr = dynrec_regmap_host(reg_index);
+	if (mr != HOST_NONE) {
+		gen_regmap_insert16(mr, host_reg);
+	} else {
+		gen_mov_regval16_from_reg(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_WORD(reg_index,false)) - (DRC_PTR_SIZE_IM)(&cpu_regs));
+	}
+}
+static inline void dyn_regmap_mov8_to_host(HostReg host_reg, Bitu reg_index, Bitu high_byte) {
+	HostReg mr = dynrec_regmap_host(reg_index);
+	if (mr != HOST_NONE) {
+		if (high_byte) gen_regmap_extract_hi8(host_reg, mr);
+		else           gen_regmap_extract_lo8(host_reg, mr);
+	} else {
+		gen_mov_regbyte_to_reg_low(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_BYTE(reg_index,high_byte)) - (DRC_PTR_SIZE_IM)(&cpu_regs));
+	}
+}
+static inline void dyn_regmap_mov8_from_host(HostReg host_reg, Bitu reg_index, Bitu high_byte) {
+	HostReg mr = dynrec_regmap_host(reg_index);
+	if (mr != HOST_NONE) {
+		if (high_byte) gen_regmap_insert_hi8(mr, host_reg);
+		else           gen_regmap_insert_lo8(mr, host_reg);
+	} else {
+		gen_mov_regbyte_from_reg_low(host_reg,(DRC_PTR_SIZE_IM)(DRCD_REG_BYTE(reg_index,high_byte)) - (DRC_PTR_SIZE_IM)(&cpu_regs));
+	}
+}
+
+#define MOV_REG_WORD16_TO_HOST_REG(host_reg, reg_index) dyn_regmap_mov16_to_host(host_reg, reg_index)
+#define MOV_REG_WORD16_FROM_HOST_REG(host_reg, reg_index) dyn_regmap_mov16_from_host(host_reg, reg_index)
+
+#define MOV_REG_BYTE_TO_HOST_REG_LOW(host_reg, reg_index, high_byte) dyn_regmap_mov8_to_host(host_reg, reg_index, high_byte)
+#define MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(host_reg, reg_index, high_byte) dyn_regmap_mov8_to_host(host_reg, reg_index, high_byte)
+#define MOV_REG_BYTE_FROM_HOST_REG_LOW(host_reg, reg_index, high_byte) dyn_regmap_mov8_from_host(host_reg, reg_index, high_byte)
+
+#define MOV_REG_WORD_TO_HOST_REG(host_reg, reg_index, dword) do { if (dword) dyn_regmap_mov32_to_host(host_reg, reg_index); else dyn_regmap_mov16_to_host(host_reg, reg_index); } while(0)
+#define MOV_REG_WORD_FROM_HOST_REG(host_reg, reg_index, dword) do { if (dword) dyn_regmap_mov32_from_host(host_reg, reg_index); else dyn_regmap_mov16_from_host(host_reg, reg_index); } while(0)
+
+
 
 
 #define DYN_LEA_MEM_MEM(ea_reg, op1, op2, scale, imm) dyn_lea_mem_mem(ea_reg,op1,op2,scale,imm)
 
-#if defined(DRC_USE_REGS_ADDR) && defined(DRC_USE_SEGS_ADDR)
 
 #define DYN_LEA_SEG_PHYS_REG_VAL(ea_reg, op1_index, op2_index, scale, imm) dyn_lea_segphys_regval(ea_reg,op1_index,op2_index,scale,imm)
 #define DYN_LEA_REG_VAL_REG_VAL(ea_reg, op1_index, op2_index, scale, imm) dyn_lea_regval_regval(ea_reg,op1_index,op2_index,scale,imm)
 #define DYN_LEA_MEM_REG_VAL(ea_reg, op1, op2_index, scale, imm) dyn_lea_mem_regval(ea_reg,op1,op2_index,scale,imm)
 
-#elif defined(DRC_USE_REGS_ADDR)
-
-#define DYN_LEA_SEG_PHYS_REG_VAL(ea_reg, op1_index, op2_index, scale, imm) dyn_lea_mem_regval(ea_reg,DRCD_SEG_PHYS(op1_index),op2_index,scale,imm)
-#define DYN_LEA_REG_VAL_REG_VAL(ea_reg, op1_index, op2_index, scale, imm) dyn_lea_regval_regval(ea_reg,op1_index,op2_index,scale,imm)
-#define DYN_LEA_MEM_REG_VAL(ea_reg, op1, op2_index, scale, imm) dyn_lea_mem_regval(ea_reg,op1,op2_index,scale,imm)
-
-#elif defined(DRC_USE_SEGS_ADDR)
-
-#define DYN_LEA_SEG_PHYS_REG_VAL(ea_reg, op1_index, op2_index, scale, imm) dyn_lea_segphys_mem(ea_reg,op1_index,DRCD_REG_VAL(op2_index),scale,imm)
-#define DYN_LEA_REG_VAL_REG_VAL(ea_reg, op1_index, op2_index, scale, imm) dyn_lea_mem_mem(ea_reg,DRCD_REG_VAL(op1_index),DRCD_REG_VAL(op2_index),scale,imm)
-#define DYN_LEA_MEM_REG_VAL(ea_reg, op1, op2_index, scale, imm) dyn_lea_mem_mem(ea_reg,op1,DRCD_REG_VAL(op2_index),scale,imm)
-
-#else
-
-#define DYN_LEA_SEG_PHYS_REG_VAL(ea_reg, op1_index, op2_index, scale, imm) dyn_lea_mem_mem(ea_reg,DRCD_SEG_PHYS(op1_index),DRCD_REG_VAL(op2_index),scale,imm)
-#define DYN_LEA_REG_VAL_REG_VAL(ea_reg, op1_index, op2_index, scale, imm) dyn_lea_mem_mem(ea_reg,DRCD_REG_VAL(op1_index),DRCD_REG_VAL(op2_index),scale,imm)
-#define DYN_LEA_MEM_REG_VAL(ea_reg, op1, op2_index, scale, imm) dyn_lea_mem_mem(ea_reg,op1,DRCD_REG_VAL(op2_index),scale,imm)
-
-#endif
 
 
 
@@ -478,30 +581,39 @@ static void dyn_reduce_cycles(void) {
 	gen_sub_direct_word(&CPU_Cycles,decode.cycles,true);
 }
 
+static INLINE void gen_load_eip_lin(HostReg reg,Bit32u lin) {
+	gen_mov_dword_to_reg_imm(reg,lin);
+	Bit32s cs_off=(Bit32s)(void*)&Segs.phys[DRC_SEG_CS];
+	HostReg cs_base=gen_addr(cs_off,HOST_R10);
+	IMM_OP(32,HOST_R10,cs_base,cs_off);
+	EXT_OP(reg,HOST_R10,reg,40,0);
+}
+
+static INLINE void gen_store_eip_lin(Bit32u lin,bool dword) {
+	gen_load_eip_lin(HOST_R9,lin);
+	gen_mov_word_from_reg(HOST_R9,dword?(void*)&reg_eip:(void*)&reg_ip,dword);
+}
 
 // set reg to the start of the next instruction
 // set reg_eip to the start of the current instruction
 static INLINE void dyn_set_eip_last_end(HostReg reg) {
-	gen_mov_word_to_reg(reg,&reg_eip,true);
-	gen_add_imm(reg,(Bit32u)(decode.code-decode.code_start));
-	gen_add_direct_word(&reg_eip,decode.op_start-decode.code_start,decode.big_op);
+	gen_load_eip_lin(reg,(Bit32u)decode.code);
+	gen_store_eip_lin((Bit32u)decode.op_start,cpu.code.big);
 }
 
 // set reg_eip to the start of the current instruction
 static INLINE void dyn_set_eip_last(void) {
-	gen_add_direct_word(&reg_eip,decode.op_start-decode.code_start,cpu.code.big);
+	gen_store_eip_lin((Bit32u)decode.op_start,cpu.code.big);
 }
 
 // set reg_eip to the start of the next instruction
 static INLINE void dyn_set_eip_end(void) {
-	gen_add_direct_word(&reg_eip,decode.code-decode.code_start,cpu.code.big);
+	gen_store_eip_lin((Bit32u)decode.code,cpu.code.big);
 }
 
 // set reg_eip to the start of the next instruction plus an offset (imm)
 static INLINE void dyn_set_eip_end(HostReg reg,Bit32u imm=0) {
-	gen_mov_word_to_reg(reg,&reg_eip,true); //get_extend_word will mask off the upper bits
-	//gen_mov_word_to_reg(reg,&reg_eip,decode.big_op);
-	gen_add_imm(reg,(Bit32u)(decode.code-decode.code_start+imm));
+	gen_load_eip_lin(reg,(Bit32u)(decode.code+imm));
 }
 
 
@@ -511,109 +623,108 @@ static INLINE void dyn_set_eip_end(HostReg reg,Bit32u imm=0) {
 // is architecture dependent
 // R=host register; I=32bit immediate value; A=address value; m=memory
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_R(void * func,Bitu op) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_R(void * func,Bitu op,bool esp_safe=false) {
 	gen_load_param_reg(op,0);
-	return gen_call_function_setup(func, 1);
+	return gen_call_function_setup(func, 1, false, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_R3(void * func,Bitu op) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_R3(void * func,Bitu op,bool esp_safe=false) {
 	gen_load_param_reg(op,2);
-	return gen_call_function_setup(func, 3, true);
+	return gen_call_function_setup(func, 3, true, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_RI(void * func,Bitu op1,Bitu op2) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_RI(void * func,Bitu op1,Bitu op2,bool esp_safe=false) {
 	gen_load_param_imm(op2,1);
 	gen_load_param_reg(op1,0);
-	return gen_call_function_setup(func, 2);
+	return gen_call_function_setup(func, 2, false, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_RA(void * func,Bitu op1,DRC_PTR_SIZE_IM op2) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_RA(void * func,Bitu op1,DRC_PTR_SIZE_IM op2,bool esp_safe=false) {
 	gen_load_param_addr(op2,1);
 	gen_load_param_reg(op1,0);
-	return gen_call_function_setup(func, 2);
+	return gen_call_function_setup(func, 2, false, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_RR(void * func,Bitu op1,Bitu op2) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_RR(void * func,Bitu op1,Bitu op2,bool esp_safe=false) {
 	gen_load_param_reg(op2,1);
 	gen_load_param_reg(op1,0);
-	return gen_call_function_setup(func, 2);
+	return gen_call_function_setup(func, 2, false, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_IR(void * func,Bitu op1,Bitu op2) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_IR(void * func,Bitu op1,Bitu op2,bool esp_safe=false) {
 	gen_load_param_reg(op2,1);
 	gen_load_param_imm(op1,0);
-	return gen_call_function_setup(func, 2);
+	return gen_call_function_setup(func, 2, false, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_I(void * func,Bitu op) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_I(void * func,Bitu op,bool esp_safe=false) {
 	gen_load_param_imm(op,0);
-	return gen_call_function_setup(func, 1);
+	return gen_call_function_setup(func, 1, false, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_II(void * func,Bitu op1,Bitu op2) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_II(void * func,Bitu op1,Bitu op2,bool esp_safe=false) {
 	gen_load_param_imm(op2,1);
 	gen_load_param_imm(op1,0);
-	return gen_call_function_setup(func, 2);
+	return gen_call_function_setup(func, 2, false, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_III(void * func,Bitu op1,Bitu op2,Bitu op3) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_III(void * func,Bitu op1,Bitu op2,Bitu op3,bool esp_safe=false) {
 	gen_load_param_imm(op3,2);
 	gen_load_param_imm(op2,1);
 	gen_load_param_imm(op1,0);
-	return gen_call_function_setup(func, 3);
+	return gen_call_function_setup(func, 3, false, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_IA(void * func,Bitu op1,DRC_PTR_SIZE_IM op2) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_IA(void * func,Bitu op1,DRC_PTR_SIZE_IM op2,bool esp_safe=false) {
 	gen_load_param_addr(op2,1);
 	gen_load_param_imm(op1,0);
-	return gen_call_function_setup(func, 2);
+	return gen_call_function_setup(func, 2, false, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_IIR(void * func,Bitu op1,Bitu op2,Bitu op3) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_IIR(void * func,Bitu op1,Bitu op2,Bitu op3,bool esp_safe=false) {
 	gen_load_param_reg(op3,2);
 	gen_load_param_imm(op2,1);
 	gen_load_param_imm(op1,0);
-	return gen_call_function_setup(func, 3);
+	return gen_call_function_setup(func, 3, false, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_IIIR(void * func,Bitu op1,Bitu op2,Bitu op3,Bitu op4) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_IIIR(void * func,Bitu op1,Bitu op2,Bitu op3,Bitu op4,bool esp_safe=false) {
 	gen_load_param_reg(op4,3);
 	gen_load_param_imm(op3,2);
 	gen_load_param_imm(op2,1);
 	gen_load_param_imm(op1,0);
-	return gen_call_function_setup(func, 4);
+	return gen_call_function_setup(func, 4, false, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_IRRR(void * func,Bitu op1,Bitu op2,Bitu op3,Bitu op4) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_IRRR(void * func,Bitu op1,Bitu op2,Bitu op3,Bitu op4,bool esp_safe=false) {
 	gen_load_param_reg(op4,3);
 	gen_load_param_reg(op3,2);
 	gen_load_param_reg(op2,1);
 	gen_load_param_imm(op1,0);
-	return gen_call_function_setup(func, 4);
+	return gen_call_function_setup(func, 4, false, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_m(void * func,Bitu op) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_m(void * func,Bitu op,bool esp_safe=false) {
 	gen_load_param_mem(op,2);
-	return gen_call_function_setup(func, 3, true);
+	return gen_call_function_setup(func, 3, true, esp_safe);
 }
 
-static DRC_PTR_SIZE_IM INLINE gen_call_function_mm(void * func,Bitu op1,Bitu op2) {
+static DRC_PTR_SIZE_IM INLINE gen_call_function_mm(void * func,Bitu op1,Bitu op2,bool esp_safe=false) {
 	gen_load_param_mem(op2,3);
 	gen_load_param_mem(op1,2);
-	return gen_call_function_setup(func, 4, true);
+	return gen_call_function_setup(func, 4, true, esp_safe);
 }
-
-
 
 enum save_info_type {db_exception, cycle_check, string_break};
 
-
 // function that is called on exceptions
 static BlockReturn DynRunException(Bit32u eip_add,Bit32u cycle_sub) {
-	reg_eip+=eip_add;
+	reg_eip=eip_add-(Bit32u)SegPhys(cs);
 	CPU_Cycles-=cycle_sub;
 	if (cpu.exception.which==SMC_CURRENT_BLOCK) return BR_SMCBlock;
-	CPU_Exception(cpu.exception.which,cpu.exception.error);
+	Bitu which=cpu.exception.which,error=cpu.exception.error;
+	cpu.exception.which=0;
+	CPU_Exception(which,error);
 	return BR_Normal;
 }
 
@@ -625,17 +736,55 @@ static struct {
 	DRC_PTR_SIZE_IM branch_pos;
 	Bit32u eip_change;
 	Bitu cycles;
+	Bit16s a206_desc;
 } save_info_dynrec[512];
+static Bit16s a206_cur_desc=-1;
+#if defined(__WIIU__)
+static void a206_emit_rebuild(Bit16s desc, Bit32u eip_change);
+static bool a206_rebuildable(Bitu ftype);
+static void DRC_CALL_CONV dynrec_a206_rebuild(Bit32u * d) DRC_FC;
+#endif
 
 Bitu used_save_info_dynrec=0;
 
+static struct {
+	Bit32u slow_br1, slow_br2, slow_br3;
+	Bit32u done_addr;
+	HostReg reg_addr;
+	HostReg reg_dst_or_val;
+	int size;
+	bool is_write;
+	Bit32u eip_change;
+	Bitu cycles;
+} tlb_deferred[128];
+
+static Bitu num_tlb_deferred = 0;
+
+static void dyn_emit_deferred_tlb_slow_paths(void);
+
+static struct {
+	Bit32u slow_branch;
+	Bit32u align_branch;
+	Bit32u done_addr;
+	HostReg reg_addr;
+	HostReg reg_dst_or_val;
+	int size;
+	bool is_write;
+	Bitu cycles;
+	Bitu eip_change;
+} flat_deferred[128];
+
+static Bitu num_flat_deferred = 0;
+
+static void dyn_emit_deferred_flat_stubs(void);
 
 // return from current block, with returncode
-static void dyn_return(BlockReturn retcode,bool ret_exception=false) {
+static void dyn_return(BlockReturn retcode,bool ret_exception=false,bool skip_flush=false) {
 	if (!ret_exception) {
 		gen_mov_dword_to_reg_imm(FC_RETOP,retcode);
 	}
-	gen_return_function();
+	if (skip_flush) gen_return_function_noflush();
+	else gen_return_function();
 }
 
 static void dyn_run_code(void) {
@@ -646,23 +795,36 @@ static void dyn_run_code(void) {
 // fill in code at the end of the block that contains rarely-executed code
 // which is executed conditionally (like exceptions)
 static void dyn_fill_blocks(void) {
+	dyn_emit_deferred_flat_stubs();
+	dyn_emit_deferred_tlb_slow_paths();
 	for (Bitu sct=0; sct<used_save_info_dynrec; sct++) {
 		gen_fill_branch_long(save_info_dynrec[sct].branch_pos);
 		switch (save_info_dynrec[sct].type) {
 			case db_exception:
 				// code for exception handling, load cycles and call DynRunException
 				decode.cycles=save_info_dynrec[sct].cycles;
-				if (cpu.code.big) gen_call_function_II((void *)&DynRunException,save_info_dynrec[sct].eip_change,save_info_dynrec[sct].cycles);
-				else gen_call_function_II((void *)&DynRunException,save_info_dynrec[sct].eip_change&0xffff,save_info_dynrec[sct].cycles);
-				dyn_return(BR_Normal,true);
+				gen_regmap_flush();
+#if defined(__WIIU__)
+				a206_emit_rebuild(save_info_dynrec[sct].a206_desc, save_info_dynrec[sct].eip_change);
+#endif
+				gen_call_function_II((void *)&DynRunException,
+					(Bitu)decode.code_start + (cpu.code.big ? save_info_dynrec[sct].eip_change : (save_info_dynrec[sct].eip_change&0xffff)),
+					save_info_dynrec[sct].cycles);
+				dyn_return(BR_Normal,true,true);
 				break;
 			case cycle_check:
 				// cycles are <=0 so exit the core
+				{
+					DRC_PTR_SIZE_IM saved_block_ptr = block_ptr;
+					block_ptr = 0;
+					gen_store_eip_lin((Bit32u)decode.code_start,cpu.code.big);
+					block_ptr = saved_block_ptr;
+				}
 				dyn_return(BR_Cycles);
 				break;
 			case string_break:
 				// interrupt looped string instruction, can be continued later
-				gen_add_direct_word(&reg_eip,save_info_dynrec[sct].eip_change,decode.big_op);
+				gen_store_eip_lin((Bit32u)decode.code_start+save_info_dynrec[sct].eip_change,cpu.code.big);
 				dyn_return(BR_Cycles);
 				break;
 		}
@@ -681,18 +843,10 @@ static void dyn_closeblock(void) {
 }
 
 
-// add a check that can branch to the exception handling
-static void dyn_check_exception(HostReg reg) {
-	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(reg,false);
-	if (!decode.cycles) decode.cycles++;
-	save_info_dynrec[used_save_info_dynrec].cycles=decode.cycles;
-	// in case of an exception eip will point to the start of the current instruction
-	save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
-	if (!cpu.code.big) save_info_dynrec[used_save_info_dynrec].eip_change&=0xffff;
-	save_info_dynrec[used_save_info_dynrec].type=db_exception;
-	used_save_info_dynrec++;
-}
-
+// Leave the block after an IF-enabling instruction (STI, POPF) when an IRQ is pending, so
+// that it is delivered with IF=1 even in a loop like "sti; nop; cli; jmp back".
+// Leave the block after an IF-enabling instruction (STI, POPF) when an IRQ is pending, so
+// that it is delivered with IF=1 even in a loop like "sti; nop; cli; jmp back".
 static void dyn_check_irqrequest(void) {
 	gen_mov_word_to_reg(FC_OP1,(void*)&PIC_IRQCheck,true);
 	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(FC_OP1,true);
@@ -704,7 +858,61 @@ static void dyn_check_irqrequest(void) {
 	used_save_info_dynrec++;
 }
 
+// add a check that can branch to the exception handling
+static void AcquireFlags(Bitu flags_mask);
+#define DRC_ACQ_STORE() AcquireFlags(FMASK_TEST)
+static void AcquireFlagsPriorOps(void);
+#if defined(__WIIU__)
+static void A206bCross(bool prior_ops_only);
+#undef DRC_ACQ_STORE
+#define DRC_ACQ_STORE() A206bCross(false)
+#define DRC_ACQ_STORE_WRITE() A206bCross(true)
+#else
+#define DRC_ACQ_STORE_WRITE() AcquireFlagsPriorOps()
+#endif
+static void dyn_check_exception(HostReg reg) {
+	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(reg,false);
+	if (!decode.cycles) decode.cycles++;
+	save_info_dynrec[used_save_info_dynrec].cycles=decode.cycles;
+	// in case of an exception eip will point to the start of the current instruction
+	save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
+	if (!cpu.code.big) save_info_dynrec[used_save_info_dynrec].eip_change&=0xffff;
+	save_info_dynrec[used_save_info_dynrec].type=db_exception;
+	save_info_dynrec[used_save_info_dynrec].a206_desc=a206_cur_desc;
+	used_save_info_dynrec++;
+}
 
+#define DRC_EMIT_RETCHECK()	do{}while(0)
+#define DRC_EMIT_PF_CHECK()	do{}while(0)
+
+#define DRC_CC_NEXT 0
+#define DRC_CC_END  1
+static void dyn_check_exception_committed(int cont,bool reload_regs=false) {
+	DRC_ACQ_STORE();
+	gen_mov_word_to_reg(FC_OP2,&cpu.exception.which,true);
+	Bit32u no_exc=gen_create_branch_on_zero(FC_OP2,true);
+	gen_add_imm(FC_OP2,(Bit32u)(0-(Bit32u)SMC_CURRENT_BLOCK));
+	if (cont==DRC_CC_NEXT) {
+		Bit32u not_smc=gen_create_branch_on_nonzero(FC_OP2,true);
+		if (reload_regs) gen_regmap_reload();
+		gen_mov_word_to_reg(FC_OP2,&cpu.exception.which,true);
+		dyn_check_exception(FC_OP2);
+		Bitu next=(Bitu)(decode.code-decode.code_start);
+		if (!cpu.code.big) next&=0xffff;
+		save_info_dynrec[used_save_info_dynrec-1].eip_change=next;
+		gen_fill_branch(not_smc);
+		gen_mov_word_to_reg(FC_OP2,&cpu.exception.which,true);
+		dyn_check_exception(FC_OP2);
+	} else {
+		Bit32u is_smc=gen_create_branch_on_zero(FC_OP2,true);
+		gen_mov_word_to_reg(FC_OP2,&cpu.exception.which,true);
+		dyn_check_exception(FC_OP2);
+		gen_fill_branch(is_smc);
+		gen_mov_dword_to_reg_imm(FC_OP2,0);
+		gen_mov_word_from_reg(FC_OP2,&cpu.exception.which,true);
+	}
+	gen_fill_branch(no_exc);
+}
 
 bool DRC_CALL_CONV mem_readb_checked_drc(PhysPt address) DRC_FC;
 bool DRC_CALL_CONV mem_readb_checked_drc(PhysPt address) {
@@ -713,7 +921,8 @@ bool DRC_CALL_CONV mem_readb_checked_drc(PhysPt address) {
 		*((Bit8u*)(&core_dynrec.readdata))=host_readb(tlb_addr+address);
 		return false;
 	} else {
-		return get_tlb_readhandler(address)->readb_checked(address, (Bit8u*)(&core_dynrec.readdata));
+		bool exc = get_tlb_readhandler(address)->readb_checked(address, (Bit8u*)(&core_dynrec.readdata));
+		return exc;
 	}
 }
 
@@ -723,7 +932,10 @@ bool DRC_CALL_CONV mem_writeb_checked_drc(PhysPt address,Bit8u val) {
 	if (tlb_addr) {
 		host_writeb(tlb_addr+address,val);
 		return false;
-	} else return get_tlb_writehandler(address)->writeb_checked(address,val);
+	} else {
+		bool exc = get_tlb_writehandler(address)->writeb_checked(address,val);
+		return exc;
+	}
 }
 
 bool DRC_CALL_CONV mem_readw_checked_drc(PhysPt address) DRC_FC;
@@ -733,8 +945,11 @@ bool DRC_CALL_CONV mem_readw_checked_drc(PhysPt address) {
 		if (tlb_addr) {
 			*((Bit16u*)(&core_dynrec.readdata))=host_readw(tlb_addr+address);
 			return false;
-		} else return get_tlb_readhandler(address)->readw_checked(address, (Bit16u*)(&core_dynrec.readdata));
-	} else return mem_unalignedreadw_checked(address, ((Bit16u*)(&core_dynrec.readdata)));
+		} else {
+			bool exc = (get_tlb_readhandler(address)->readw_checked(address, (Bit16u*)(&core_dynrec.readdata)));
+			return exc;
+		}
+	} else return (mem_unalignedreadw_checked(address, ((Bit16u*)(&core_dynrec.readdata))));
 }
 
 bool DRC_CALL_CONV mem_readd_checked_drc(PhysPt address) DRC_FC;
@@ -744,8 +959,11 @@ bool DRC_CALL_CONV mem_readd_checked_drc(PhysPt address) {
 		if (tlb_addr) {
 			*((Bit32u*)(&core_dynrec.readdata))=host_readd(tlb_addr+address);
 			return false;
-		} else return get_tlb_readhandler(address)->readd_checked(address, (Bit32u*)(&core_dynrec.readdata));
-	} else return mem_unalignedreadd_checked(address, ((Bit32u*)(&core_dynrec.readdata)));
+		} else {
+			bool exc = (get_tlb_readhandler(address)->readd_checked(address, (Bit32u*)(&core_dynrec.readdata)));
+			return exc;
+		}
+	} else return (mem_unalignedreadd_checked(address, ((Bit32u*)(&core_dynrec.readdata))));
 }
 
 bool DRC_CALL_CONV mem_writew_checked_drc(PhysPt address,Bit16u val) DRC_FC;
@@ -753,10 +971,13 @@ bool DRC_CALL_CONV mem_writew_checked_drc(PhysPt address,Bit16u val) {
 	if ((address & 0xfff)<0xfff) {
 		HostPt tlb_addr=get_tlb_write(address);
 		if (tlb_addr) {
-			host_writew(tlb_addr+address,val);
+		host_writew(tlb_addr+address,val);
 			return false;
-		} else return get_tlb_writehandler(address)->writew_checked(address,val);
-	} else return mem_unalignedwritew_checked(address,val);
+		} else {
+			bool exc = (get_tlb_writehandler(address)->writew_checked(address,val));
+			return exc;
+		}
+	} else return (mem_unalignedwritew_checked(address,val));
 }
 
 bool DRC_CALL_CONV mem_writed_checked_drc(PhysPt address,Bit32u val) DRC_FC;
@@ -764,56 +985,359 @@ bool DRC_CALL_CONV mem_writed_checked_drc(PhysPt address,Bit32u val) {
 	if ((address & 0xfff)<0xffd) {
 		HostPt tlb_addr=get_tlb_write(address);
 		if (tlb_addr) {
-			host_writed(tlb_addr+address,val);
+		host_writed(tlb_addr+address,val);
 			return false;
-		} else return get_tlb_writehandler(address)->writed_checked(address,val);
-	} else return mem_unalignedwrited_checked(address,val);
+		} else {
+			bool exc = (get_tlb_writehandler(address)->writed_checked(address,val));
+			return exc;
+		}
+	} else return (mem_unalignedwrited_checked(address,val));
 }
 
 
 // functions that enable access to the memory
 
+static void dyn_emit_deferred_tlb_slow_paths(void) {
+	for (Bitu i = 0; i < num_tlb_deferred; i++) {
+		if (tlb_deferred[i].slow_br1) gen_fill_branch(tlb_deferred[i].slow_br1);
+		gen_fill_branch(tlb_deferred[i].slow_br2);
+		if (tlb_deferred[i].slow_br3) gen_fill_branch(tlb_deferred[i].slow_br3);
+
+		if (tlb_deferred[i].is_write) {
+			gen_mov_regs(FC_OP2, tlb_deferred[i].reg_dst_or_val);
+			gen_mov_regs(FC_OP1, tlb_deferred[i].reg_addr);
+			if (tlb_deferred[i].size == 4) gen_call_function_raw((void *)&mem_writed_checked_drc, true, true);
+			else if (tlb_deferred[i].size == 2) gen_call_function_raw((void *)&mem_writew_checked_drc, true, true);
+			else gen_call_function_raw((void *)&mem_writeb_checked_drc, true, true);
+		} else {
+			gen_mov_regs(FC_OP1, tlb_deferred[i].reg_addr);
+			if (tlb_deferred[i].size == 4) gen_call_function_raw((void *)&mem_readd_checked_drc, true, true);
+			else if (tlb_deferred[i].size == 2) gen_call_function_raw((void *)&mem_readw_checked_drc, true, true);
+			else gen_call_function_raw((void *)&mem_readb_checked_drc, true, true);
+		}
+
+		save_info_dynrec[used_save_info_dynrec].branch_pos = gen_create_branch_long_nonzero(FC_RETOP, false);
+		save_info_dynrec[used_save_info_dynrec].cycles = tlb_deferred[i].cycles;
+		save_info_dynrec[used_save_info_dynrec].eip_change = tlb_deferred[i].eip_change;
+		save_info_dynrec[used_save_info_dynrec].type = db_exception;
+		save_info_dynrec[used_save_info_dynrec].a206_desc = -1;
+		used_save_info_dynrec++;
+
+		if (!tlb_deferred[i].is_write) {
+			HostReg reg_dst = tlb_deferred[i].reg_dst_or_val;
+			int size = tlb_deferred[i].size;
+			if (size >= 2)
+				gen_mov_word_to_reg(reg_dst, &core_dynrec.readdata, size == 4);
+			else
+				gen_mov_byte_to_reg_low(reg_dst, &core_dynrec.readdata);
+		}
+
+		gen_branch_to(tlb_deferred[i].done_addr);
+	}
+	num_tlb_deferred = 0;
+}
+
+static void dyn_emit_deferred_flat_stubs(void) {
+	for (Bitu i = 0; i < num_flat_deferred; i++) {
+		auto& d = flat_deferred[i];
+		int size = d.size;
+
+		gen_fill_branch(d.slow_branch);
+		if (d.align_branch)
+			gen_fill_branch(d.align_branch);
+
+		if (d.is_write) {
+			gen_mov_regs(FC_OP2, d.reg_dst_or_val);
+			gen_mov_regs(FC_OP1, d.reg_addr);
+			if (size == 4) gen_call_function_raw((void *)&mem_writed_checked_drc, true, true);
+			else if (size == 2) gen_call_function_raw((void *)&mem_writew_checked_drc, true, true);
+			else gen_call_function_raw((void *)&mem_writeb_checked_drc, true, true);
+		} else {
+			gen_mov_regs(FC_OP1, d.reg_addr);
+			if (size == 4) gen_call_function_raw((void *)&mem_readd_checked_drc, true, true);
+			else if (size == 2) gen_call_function_raw((void *)&mem_readw_checked_drc, true, true);
+			else gen_call_function_raw((void *)&mem_readb_checked_drc, true, true);
+		}
+
+		save_info_dynrec[used_save_info_dynrec].branch_pos = gen_create_branch_long_nonzero(FC_RETOP, false);
+		save_info_dynrec[used_save_info_dynrec].cycles = d.cycles;
+		save_info_dynrec[used_save_info_dynrec].eip_change = d.eip_change;
+		save_info_dynrec[used_save_info_dynrec].type = db_exception;
+		save_info_dynrec[used_save_info_dynrec].a206_desc = -1;
+		used_save_info_dynrec++;
+
+		if (!d.is_write) {
+			if (size >= 2)
+				gen_mov_word_to_reg(d.reg_dst_or_val, &core_dynrec.readdata, size == 4);
+			else
+				gen_mov_byte_to_reg_low(d.reg_dst_or_val, &core_dynrec.readdata);
+		}
+
+		gen_branch_to(d.done_addr);
+	}
+	num_flat_deferred = 0;
+}
+
+static void gen_mem_read_inline(HostReg reg_addr, HostReg reg_dst, int size)
+{
+	if (DECODE_IDENTITY()) {
+		Bit32u id_align_branch = 0;
+		if (size == 4) {
+			IMM_OP(28, reg_addr, 0, 3);
+			IMM_OP(16, 0x04, 2, 0);
+			id_align_branch = (Bit32u)cache.pos - 4;
+		} else if (size == 2) {
+			IMM_OP(28, reg_addr, 0, 1);
+			IMM_OP(16, 0x04, 2, 0);
+			id_align_branch = (Bit32u)cache.pos - 4;
+		}
+		RLW_OP(21, reg_addr, TLB_SCRATCH2, 20, 12, 31, 0);
+		RLW_OP(21, TLB_SCRATCH2, TLB_SCRATCH2, 2, 0, 29, 0);
+		EXT_OP(TLB_SCRATCH1, FC_FLAT_MEMBASE, TLB_SCRATCH2, PPC_LWZX, 0);
+		IMM_OP(11, 0, TLB_SCRATCH1, 0);
+		IMM_OP(16, 0x0C, 2, 0);
+		Bit32u id_slow_branch = (Bit32u)cache.pos - 4;
+		EXT_OP(TLB_SCRATCH1, TLB_SCRATCH1, reg_addr, 266, 0);
+		if (size == 4)
+			EXT_OP(reg_dst, 0, TLB_SCRATCH1, PPC_LWBRX, 0);
+		else if (size == 2)
+			EXT_OP(reg_dst, 0, TLB_SCRATCH1, PPC_LHBRX, 0);
+		else
+			EXT_OP(reg_dst, 0, TLB_SCRATCH1, PPC_LBZX, 0);
+
+		if (num_flat_deferred >= 128) E_Exit("Flat deferred overflow (identity read): %d", (int)num_flat_deferred);
+		Bitu didx = num_flat_deferred++;
+		flat_deferred[didx].slow_branch = id_slow_branch;
+		flat_deferred[didx].align_branch = id_align_branch;
+		flat_deferred[didx].done_addr = (Bit32u)cache.pos;
+		flat_deferred[didx].reg_addr = reg_addr;
+		flat_deferred[didx].reg_dst_or_val = reg_dst;
+		flat_deferred[didx].size = size;
+		flat_deferred[didx].is_write = false;
+		Bitu cyc = decode.cycles;
+		if (!cyc) cyc++;
+		flat_deferred[didx].cycles = cyc;
+		flat_deferred[didx].eip_change = decode.op_start - decode.code_start;
+		if (!cpu.code.big) flat_deferred[didx].eip_change &= 0xffff;
+		return;
+	}
+	if (DECODE_FLAT() && MEM_TotalPages() >= 0x400) {
+		Bitu flat_upper = (MEM_TotalPages() >> 9) - 1;
+		if (flat_upper > 0x7FFF) E_Exit("DYNREC: flat bound %u out of cmplwi range", (unsigned)flat_upper);
+		RLW_OP(21, reg_addr, TLB_SCRATCH1, 11, 21, 31, 0);
+		IMM_OP(14, TLB_SCRATCH1, TLB_SCRATCH1, 0xFFFF);
+		IMM_OP(10, 0, TLB_SCRATCH1, flat_upper);
+		IMM_OP(16, 0x04, 0, 0);
+		Bit32u flat_slow_branch = (Bit32u)cache.pos - 4;
+
+		if (size == 4)
+			EXT_OP(reg_dst, FC_FLAT_MEMBASE, reg_addr, PPC_LWBRX, 0);
+		else if (size == 2)
+			EXT_OP(reg_dst, FC_FLAT_MEMBASE, reg_addr, PPC_LHBRX, 0);
+		else
+			EXT_OP(reg_dst, FC_FLAT_MEMBASE, reg_addr, PPC_LBZX, 0);
+
+		if (num_flat_deferred >= 128) E_Exit("Flat deferred overflow (read): %d", (int)num_flat_deferred);
+		Bitu didx = num_flat_deferred++;
+		flat_deferred[didx].slow_branch = flat_slow_branch;
+		flat_deferred[didx].align_branch = 0;
+		flat_deferred[didx].done_addr = (Bit32u)cache.pos;
+		flat_deferred[didx].reg_addr = reg_addr;
+		flat_deferred[didx].reg_dst_or_val = reg_dst;
+		flat_deferred[didx].size = size;
+		flat_deferred[didx].is_write = false;
+		Bitu cyc = decode.cycles;
+		if (!cyc) cyc++;
+		flat_deferred[didx].cycles = cyc;
+		flat_deferred[didx].eip_change = decode.op_start - decode.code_start;
+		if (!cpu.code.big) flat_deferred[didx].eip_change &= 0xffff;
+		return;
+	}
+
+	Bit16u page_limit = (size == 4) ? 0xffd : (size == 2) ? 0xfff : 0;
+	Bit32u slow_br1, slow_br2, slow_br3;
+
+	gen_tlb_lookup_preamble(reg_addr, (void*)&paging.tlb.read[0],
+	                        page_limit, slow_br1, slow_br2, slow_br3);
+
+	if (size == 4)
+		EXT_OP(reg_dst, 0, TLB_SCRATCH1, PPC_LWBRX, 0);
+	else if (size == 2)
+		EXT_OP(reg_dst, 0, TLB_SCRATCH1, PPC_LHBRX, 0);
+	else
+		EXT_OP(reg_dst, 0, TLB_SCRATCH1, PPC_LBZX, 0);
+
+	if (num_tlb_deferred >= 128) E_Exit("TLB deferred overflow (read): %d", (int)num_tlb_deferred);
+	Bitu didx = num_tlb_deferred++;
+	tlb_deferred[didx].slow_br1 = slow_br1;
+	tlb_deferred[didx].slow_br2 = slow_br2;
+	tlb_deferred[didx].slow_br3 = slow_br3;
+	tlb_deferred[didx].done_addr = (Bit32u)cache.pos;
+	tlb_deferred[didx].reg_addr = reg_addr;
+	tlb_deferred[didx].reg_dst_or_val = reg_dst;
+	tlb_deferred[didx].size = size;
+	tlb_deferred[didx].is_write = false;
+	Bitu cyc = decode.cycles;
+	if (!cyc) cyc++;
+	tlb_deferred[didx].cycles = cyc;
+	tlb_deferred[didx].eip_change = decode.op_start - decode.code_start;
+	if (!cpu.code.big) tlb_deferred[didx].eip_change &= 0xffff;
+}
+
+static void gen_mem_write_inline(HostReg reg_addr, HostReg reg_val, int size)
+{
+	DRC_ACQ_STORE_WRITE();
+	Bit32u vga_n1 = 0, vga_n2 = 0, vga_done = 0;
+	const bool vga_emit = (wiiu_vga_fw.emit_ok != 0);
+	if (vga_emit && size == 1) {
+		IMM_OP(15, TLB_SCRATCH2, reg_addr, 0xFFF6);
+		IMM_OP(10, 0, TLB_SCRATCH2, 0xFFFF);
+		IMM_OP(16, 0x0C, 1, 0);
+		vga_n1 = (Bit32u)cache.pos - 4;
+		IMM_OP(15, TLB_SCRATCH1, 0, (Bit32u)&wiiu_vga_fw >> 16);
+		IMM_OP(24, TLB_SCRATCH1, TLB_SCRATCH1, (Bit32u)&wiiu_vga_fw);
+		IMM_OP(34, HOST_R10, TLB_SCRATCH1, offsetof(WIIU_VGA_FW, ok));
+		IMM_OP(11, 0, HOST_R10, 0);
+		IMM_OP(16, 0x0C, 2, 0);
+		vga_n2 = (Bit32u)cache.pos - 4;
+		gen_mov_regs(TLB_SCRATCH1, reg_val);
+		{
+			Bit8u* bl_pos = cache.pos;
+			cache_addd(0x48000001 | ((vga_fw_bglue - bl_pos) & 0x03FFFFFC));
+		}
+		vga_done = gen_create_branch_forward();
+		gen_fill_branch(vga_n1);
+		gen_fill_branch(vga_n2);
+	}
+	else if (vga_emit && size == 2) {
+		IMM_OP(15, TLB_SCRATCH2, reg_addr, 0xFFF6);
+		IMM_OP(10, 0, TLB_SCRATCH2, 0xFFFE);
+		IMM_OP(16, 0x0C, 1, 0);
+		vga_n1 = (Bit32u)cache.pos - 4;
+		IMM_OP(15, TLB_SCRATCH1, 0, (Bit32u)&wiiu_vga_fw >> 16);
+		IMM_OP(24, TLB_SCRATCH1, TLB_SCRATCH1, (Bit32u)&wiiu_vga_fw);
+		IMM_OP(34, HOST_R10, TLB_SCRATCH1, offsetof(WIIU_VGA_FW, ok));
+		IMM_OP(11, 0, HOST_R10, 0);
+		IMM_OP(16, 0x0C, 2, 0);
+		vga_n2 = (Bit32u)cache.pos - 4;
+		gen_mov_regs(TLB_SCRATCH1, reg_val);
+		{
+			Bit8u* bl_pos = cache.pos;
+			cache_addd(0x48000001 | ((vga_fw_wglue - bl_pos) & 0x03FFFFFC));
+		}
+		vga_done = gen_create_branch_forward();
+		gen_fill_branch(vga_n1);
+		gen_fill_branch(vga_n2);
+	}
+
+	if (DECODE_IDENTITY()) {
+		Bit32u id_align_branch = 0;
+		if (size == 4) {
+			IMM_OP(28, reg_addr, 0, 3);
+			IMM_OP(16, 0x04, 2, 0);
+			id_align_branch = (Bit32u)cache.pos - 4;
+		} else if (size == 2) {
+			IMM_OP(28, reg_addr, 0, 1);
+			IMM_OP(16, 0x04, 2, 0);
+			id_align_branch = (Bit32u)cache.pos - 4;
+		}
+		RLW_OP(21, reg_addr, TLB_SCRATCH2, 20, 12, 31, 0);
+		RLW_OP(21, TLB_SCRATCH2, TLB_SCRATCH2, 2, 0, 29, 0);
+#if defined(FC_TLBW_ADDR)
+		EXT_OP(TLB_SCRATCH1, FC_TLBW_ADDR, TLB_SCRATCH2, PPC_LWZX, 0);
+#else
+		{
+			Bit32u write_base = (Bit32u)&paging.tlb.write[0];
+			IMM_OP(15, TLB_SCRATCH1, 0, write_base >> 16);
+			IMM_OP(24, TLB_SCRATCH1, TLB_SCRATCH1, write_base);
+		}
+		EXT_OP(TLB_SCRATCH1, TLB_SCRATCH1, TLB_SCRATCH2, PPC_LWZX, 0);
+#endif
+		IMM_OP(11, 0, TLB_SCRATCH1, 0);
+		IMM_OP(16, 0x0C, 2, 0);
+		Bit32u id_slow_branch = (Bit32u)cache.pos - 4;
+		EXT_OP(TLB_SCRATCH1, TLB_SCRATCH1, reg_addr, 266, 0);
+		if (size == 4)
+			EXT_OP(reg_val, 0, TLB_SCRATCH1, PPC_STWBRX, 0);
+		else if (size == 2)
+			EXT_OP(reg_val, 0, TLB_SCRATCH1, PPC_STHBRX, 0);
+		else
+			EXT_OP(reg_val, 0, TLB_SCRATCH1, PPC_STBX, 0);
+
+		if (num_flat_deferred >= 128) E_Exit("Flat deferred overflow (identity write): %d", (int)num_flat_deferred);
+		Bitu didx = num_flat_deferred++;
+		flat_deferred[didx].slow_branch = id_slow_branch;
+		flat_deferred[didx].align_branch = id_align_branch;
+		flat_deferred[didx].done_addr = (Bit32u)cache.pos;
+		flat_deferred[didx].reg_addr = reg_addr;
+		flat_deferred[didx].reg_dst_or_val = reg_val;
+		flat_deferred[didx].size = size;
+		flat_deferred[didx].is_write = true;
+		Bitu cyc = decode.cycles;
+		if (!cyc) cyc++;
+		flat_deferred[didx].cycles = cyc;
+		flat_deferred[didx].eip_change = decode.op_start - decode.code_start;
+		if (!cpu.code.big) flat_deferred[didx].eip_change &= 0xffff;
+		if (vga_done) gen_fill_branch_forward(vga_done);
+		return;
+	}
+	Bit16u page_limit = (size == 4) ? 0xffd : (size == 2) ? 0xfff : 0;
+	Bit32u slow_br1, slow_br2, slow_br3;
+
+	gen_tlb_lookup_preamble(reg_addr, (void*)&paging.tlb.write[0],
+	                        page_limit, slow_br1, slow_br2, slow_br3);
+
+	if (size == 4)
+		EXT_OP(reg_val, 0, TLB_SCRATCH1, PPC_STWBRX, 0);
+	else if (size == 2)
+		EXT_OP(reg_val, 0, TLB_SCRATCH1, PPC_STHBRX, 0);
+	else
+		EXT_OP(reg_val, 0, TLB_SCRATCH1, PPC_STBX, 0);
+
+	if (num_tlb_deferred >= 128) E_Exit("TLB deferred overflow (write): %d", (int)num_tlb_deferred);
+	Bitu didx = num_tlb_deferred++;
+	tlb_deferred[didx].slow_br1 = slow_br1;
+	tlb_deferred[didx].slow_br2 = slow_br2;
+	tlb_deferred[didx].slow_br3 = slow_br3;
+	tlb_deferred[didx].done_addr = (Bit32u)cache.pos;
+	tlb_deferred[didx].reg_addr = reg_addr;
+	tlb_deferred[didx].reg_dst_or_val = reg_val;
+	tlb_deferred[didx].size = size;
+	tlb_deferred[didx].is_write = true;
+	Bitu cyc = decode.cycles;
+	if (!cyc) cyc++;
+	tlb_deferred[didx].cycles = cyc;
+	tlb_deferred[didx].eip_change = decode.op_start - decode.code_start;
+	if (!cpu.code.big) tlb_deferred[didx].eip_change &= 0xffff;
+
+	if (vga_done) gen_fill_branch_forward(vga_done);
+}
+
 // read a byte from a given address and store it in reg_dst
 static void dyn_read_byte(HostReg reg_addr,HostReg reg_dst) {
-	gen_mov_regs(FC_OP1,reg_addr);
-	gen_call_function_raw((void *)&mem_readb_checked_drc);
-	dyn_check_exception(FC_RETOP);
-	gen_mov_byte_to_reg_low(reg_dst,&core_dynrec.readdata);
+	gen_mem_read_inline(reg_addr, reg_dst, 1);
 }
 static void dyn_read_byte_canuseword(HostReg reg_addr,HostReg reg_dst) {
-	gen_mov_regs(FC_OP1,reg_addr);
-	gen_call_function_raw((void *)&mem_readb_checked_drc);
-	dyn_check_exception(FC_RETOP);
-	gen_mov_byte_to_reg_low_canuseword(reg_dst,&core_dynrec.readdata);
+	gen_mem_read_inline(reg_addr, reg_dst, 1);
 }
 
 // write a byte from reg_val into the memory given by the address
 static void dyn_write_byte(HostReg reg_addr,HostReg reg_val) {
-	gen_mov_regs(FC_OP2,reg_val);
-	gen_mov_regs(FC_OP1,reg_addr);
-	gen_call_function_raw((void *)&mem_writeb_checked_drc);
-	dyn_check_exception(FC_RETOP);
+	DRC_ACQ_STORE_WRITE();
+	gen_mem_write_inline(reg_addr, reg_val, 1);
 }
 
 // read a 32bit (dword=true) or 16bit (dword=false) value
 // from a given address and store it in reg_dst
 static void dyn_read_word(HostReg reg_addr,HostReg reg_dst,bool dword) {
-	gen_mov_regs(FC_OP1,reg_addr);
-	if (dword) gen_call_function_raw((void *)&mem_readd_checked_drc);
-	else gen_call_function_raw((void *)&mem_readw_checked_drc);
-	dyn_check_exception(FC_RETOP);
-	gen_mov_word_to_reg(reg_dst,&core_dynrec.readdata,dword);
+	gen_mem_read_inline(reg_addr, reg_dst, dword ? 4 : 2);
 }
 
 // write a 32bit (dword=true) or 16bit (dword=false) value
 // from reg_val into the memory given by the address
 static void dyn_write_word(HostReg reg_addr,HostReg reg_val,bool dword) {
-//	if (!dword) gen_extend_word(false,reg_val);
-	gen_mov_regs(FC_OP2,reg_val);
-	gen_mov_regs(FC_OP1,reg_addr);
-	if (dword) gen_call_function_raw((void *)&mem_writed_checked_drc);
-	else gen_call_function_raw((void *)&mem_writew_checked_drc);
-	dyn_check_exception(FC_RETOP);
+	DRC_ACQ_STORE_WRITE();
+	gen_mem_write_inline(reg_addr, reg_val, dword ? 4 : 2);
 }
 
 
@@ -837,7 +1361,6 @@ static void dyn_lea_mem_mem(HostReg ea_reg,void* op1,void* op2,Bitu scale,Bits i
 	}
 }
 
-#ifdef DRC_USE_REGS_ADDR
 // effective address calculation helper
 // loads op1 into ea_reg and adds the scaled op2 and the immediate to it
 // op1 is cpu_regs[op1_index], op2 is cpu_regs[op2_index] 
@@ -872,10 +1395,7 @@ static void dyn_lea_mem_regval(HostReg ea_reg,void* op1,Bitu op2_index,Bitu scal
 		if (op1!=NULL) gen_add(ea_reg,op1);
 	}
 }
-#endif
 
-#ifdef DRC_USE_SEGS_ADDR
-#ifdef DRC_USE_REGS_ADDR
 // effective address calculation helper
 // loads op1 into ea_reg and adds the scaled op2 and the immediate to it
 // op1 is Segs[op1_index], op2 is cpu_regs[op2_index] 
@@ -891,24 +1411,6 @@ static void dyn_lea_segphys_regval(HostReg ea_reg,Bitu op1_index,Bitu op2_index,
 	}
 }
 
-#else
-
-// effective address calculation helper, op2 has to be present!
-// loads op1 into ea_reg and adds the scaled op2 and the immediate to it
-// op1 is Segs[op1_index] 
-static void dyn_lea_segphys_mem(HostReg ea_reg,Bitu op1_index,void* op2,Bitu scale,Bits imm) {
-	if (scale || imm) {
-		MOV_SEG_PHYS_TO_HOST_REG(ea_reg,op1_index);
-		gen_mov_word_to_reg(TEMP_REG_DRC,op2,true);
-
-		gen_lea(ea_reg,TEMP_REG_DRC,scale,imm);
-	} else {
-		gen_mov_word_to_reg(ea_reg,op2,true);
-		ADD_SEG_PHYS_TO_HOST_REG(ea_reg,op1_index);
-	}
-}
-#endif
-#endif
 
 // calculate the effective address and store it in ea_reg
 static void dyn_fill_ea(HostReg ea_reg,bool addseg=true) {
@@ -929,11 +1431,11 @@ static void dyn_fill_ea(HostReg ea_reg,bool addseg=true) {
 			break;
 		case 2:// BP+SI
 			DYN_LEA_REG_VAL_REG_VAL(ea_reg,DRC_REG_EBP,DRC_REG_ESI,0,imm);
-			seg_base=DRC_SEG_SS;
+			DYN_EA_SEG_SS;
 			break;
 		case 3:// BP+DI
 			DYN_LEA_REG_VAL_REG_VAL(ea_reg,DRC_REG_EBP,DRC_REG_EDI,0,imm);
-			seg_base=DRC_SEG_SS;
+			DYN_EA_SEG_SS;
 			break;
 		case 4:// SI
 			MOV_REG_VAL_TO_HOST_REG(ea_reg,DRC_REG_ESI);
@@ -951,7 +1453,7 @@ static void dyn_fill_ea(HostReg ea_reg,bool addseg=true) {
 			} else {
 				MOV_REG_VAL_TO_HOST_REG(ea_reg,DRC_REG_EBP);
 				gen_add_imm(ea_reg,(Bit32u)imm);
-				seg_base=DRC_SEG_SS;
+				DYN_EA_SEG_SS;
 			}
 			break;
 		case 7: // BX
@@ -994,10 +1496,10 @@ skip_extend_word:
 				case 1:base_reg=DRC_REG_ECX;break;
 				case 2:base_reg=DRC_REG_EDX;break;
 				case 3:base_reg=DRC_REG_EBX;break;
-				case 4:base_reg=DRC_REG_ESP;seg_base=DRC_SEG_SS;break;
+				case 4:base_reg=DRC_REG_ESP;DYN_EA_SEG_SS;break;
 				case 5:
 					if (decode.modrm.mod) {
-						base_reg=DRC_REG_EBP;seg_base=DRC_SEG_SS;
+						base_reg=DRC_REG_EBP;DYN_EA_SEG_SS;
 					} else {
 						// no basereg, maybe scalereg
 						Bitu val;
@@ -1103,7 +1605,7 @@ skip_extend_word:
 			break;	// SIB Break
 		case 5:
 			if (decode.modrm.mod) {
-				base_reg=DRC_REG_EBP;seg_base=DRC_SEG_SS;
+				base_reg=DRC_REG_EBP;DYN_EA_SEG_SS;
 			} else {
 				// no base, no scalereg
 
@@ -1164,20 +1666,32 @@ skip_extend_word:
 
 // add code that checks if port access is allowed
 // the port is given in a register
-static void dyn_add_iocheck(HostReg reg_port,Bitu access_size) {
-	if (cpu.pmode) {
-		gen_call_function_RI((void *)&CPU_IO_Exception,reg_port,access_size);
-		dyn_check_exception(FC_RETOP);
+#if C_TARGETCPU == POWERPC
+#define DRC_IOCHK_TMP HOST_R9
+#else
+#define DRC_IOCHK_TMP TEMP_REG_DRC
+#endif
+static void dyn_add_iocheck_call(HostReg reg_port,Bit8u const_port,bool is_const,Bitu access_size) {
+	DRC_PTR_SIZE_IM br_skip=0;
+	const bool guarded=!cpu.pmode;
+	if (guarded) {
+		gen_mov_byte_to_reg_low(DRC_IOCHK_TMP,(void*)&cpu.pmode);
+		br_skip=gen_create_branch_on_zero(DRC_IOCHK_TMP,true);
 	}
+	if (is_const) gen_call_function_II((void *)&CPU_IO_Exception,const_port,access_size,true);
+	else gen_call_function_RI((void *)&CPU_IO_Exception,reg_port,access_size,true);
+	dyn_check_exception(FC_RETOP);
+	if (guarded) gen_fill_branch(br_skip);
+}
+
+static void dyn_add_iocheck(HostReg reg_port,Bitu access_size) {
+	dyn_add_iocheck_call(reg_port,0,false,access_size);
 }
 
 // add code that checks if port access is allowed
 // the port is a constant
 static void dyn_add_iocheck_var(Bit8u accessed_port,Bitu access_size) {
-	if (cpu.pmode) {
-		gen_call_function_II((void *)&CPU_IO_Exception,accessed_port,access_size);
-		dyn_check_exception(FC_RETOP);
-	}
+	dyn_add_iocheck_call(DRC_IOCHK_TMP,accessed_port,true,access_size);
 }
 
 
@@ -1222,10 +1736,33 @@ static struct {
 	Bit8u* pos;
 	void* fct_ptr;
 	Bitu ftype;
+	Bit8s cap_slot;
 } mf_functions[64];
+#if defined(__WIIU__)
+#define A206B_CAP_OFF(slot) ((Bits)(offsetof(CPU_Regs, a206_cap) + (slot)*8))
+#define A206B_FILL(ct) do { if (mf_functions[ct].cap_slot>=0) { \
+		a206_prod[mf_functions[ct].cap_slot].elided=true; \
+		gen_fill_function_ptr_cap(mf_functions[ct].pos,mf_functions[ct].fct_ptr,mf_functions[ct].ftype,A206B_CAP_OFF(mf_functions[ct].cap_slot)); } \
+	else gen_fill_function_ptr(mf_functions[ct].pos,mf_functions[ct].fct_ptr,mf_functions[ct].ftype); } while (0)
+#else
+#define A206B_FILL(ct) gen_fill_function_ptr(mf_functions[ct].pos,mf_functions[ct].fct_ptr,mf_functions[ct].ftype)
+#endif
+#if defined(__WIIU__)
+static Bitu a206b_slots_used;
+static struct { Bitu ftype; bool elided; } a206_prod[A206B_CAP_SLOTS];
+#define A206_DESC_MAX 128
+#define A206_DSLOT_MAX 512
+static Bit8u a206_dslot[A206_DSLOT_MAX];
+static Bitu a206_dslot_used;
+static struct { Bit16u start; Bit8u n; Bit8u prior_only; Bit32u op_off; } a206_desc[A206_DESC_MAX];
+static Bitu a206_desc_num;
+#endif
 
 static void InitFlagsOptimization(void) {
 	mf_functions_num=0;
+#if defined(__WIIU__)
+	a206b_slots_used=0; a206_dslot_used=0; a206_desc_num=0; a206_cur_desc=-1;
+#endif
 }
 
 // replace all queued functions with their simpler variants
@@ -1234,7 +1771,7 @@ static void InitFlagsOptimization(void) {
 static void InvalidateFlags(void) {
 #ifdef DRC_FLAGS_INVALIDATION
 	for (Bitu ct=0; ct<mf_functions_num; ct++) {
-		gen_fill_function_ptr(mf_functions[ct].pos,mf_functions[ct].fct_ptr,mf_functions[ct].ftype);
+		A206B_FILL(ct);
 	}
 	mf_functions_num=0;
 #endif
@@ -1246,12 +1783,13 @@ static void InvalidateFlags(void) {
 static void InvalidateFlags(void* current_simple_function,Bitu flags_type) {
 #ifdef DRC_FLAGS_INVALIDATION
 	for (Bitu ct=0; ct<mf_functions_num; ct++) {
-		gen_fill_function_ptr(mf_functions[ct].pos,mf_functions[ct].fct_ptr,mf_functions[ct].ftype);
+		A206B_FILL(ct);
 	}
 	mf_functions_num=1;
 	mf_functions[0].pos=cache.pos;
 	mf_functions[0].fct_ptr=current_simple_function;
 	mf_functions[0].ftype=flags_type;
+	mf_functions[0].cap_slot=-1;
 #endif
 }
 
@@ -1263,6 +1801,7 @@ static void InvalidateFlagsPartially(void* current_simple_function,Bitu flags_ty
 	mf_functions[mf_functions_num].pos=cache.pos;
 	mf_functions[mf_functions_num].fct_ptr=current_simple_function;
 	mf_functions[mf_functions_num].ftype=flags_type;
+	mf_functions[mf_functions_num].cap_slot=-1;
 	mf_functions_num++;
 #endif
 }
@@ -1275,6 +1814,7 @@ static void InvalidateFlagsPartially(void* current_simple_function,DRC_PTR_SIZE_
 	mf_functions[mf_functions_num].pos=(Bit8u*)cpos;
 	mf_functions[mf_functions_num].fct_ptr=current_simple_function;
 	mf_functions[mf_functions_num].ftype=flags_type;
+	mf_functions[mf_functions_num].cap_slot=-1;
 	mf_functions_num++;
 #endif
 }
@@ -1285,3 +1825,68 @@ static void AcquireFlags(Bitu flags_mask) {
 	mf_functions_num=0;
 #endif
 }
+
+#if defined(__WIIU__)
+static void A206bCross(bool prior_ops_only) {
+#ifdef DRC_FLAGS_INVALIDATION
+	Bitu kept=0;
+	for (Bitu ct=0; ct<mf_functions_num; ct++) {
+		bool keep=true;
+		if (!(prior_ops_only && mf_functions[ct].pos >= decode.op_cache_pos) && mf_functions[ct].cap_slot<0) {
+			if (!gen_capture_fits(mf_functions[ct].ftype) || !a206_rebuildable(mf_functions[ct].ftype)) { keep=false; }
+			else if (a206b_slots_used>=A206B_CAP_SLOTS) { keep=false; }
+			else {
+				Bitu sl=a206b_slots_used++;
+				mf_functions[ct].cap_slot=(Bit8s)sl; a206_prod[sl].ftype=mf_functions[ct].ftype; a206_prod[sl].elided=false;
+			}
+		}
+		if (keep) mf_functions[kept++]=mf_functions[ct];
+	}
+	mf_functions_num=kept;
+	Bitu n=0;
+	for (Bitu ct=0; ct<mf_functions_num; ct++)
+		if (mf_functions[ct].cap_slot>=0 && !(prior_ops_only && mf_functions[ct].pos >= decode.op_cache_pos)) n++;
+	if (!n) { a206_cur_desc=-1; return; }
+	if (a206_desc_num>=A206_DESC_MAX || a206_dslot_used+n>A206_DSLOT_MAX) {
+ mf_functions_num=0; a206_cur_desc=-1; return;
+	}
+	Bitu d=a206_desc_num++;
+	a206_desc[d].start=(Bit16u)a206_dslot_used; a206_desc[d].n=(Bit8u)n; a206_desc[d].prior_only=prior_ops_only;
+	Bit32u off=(Bit32u)(decode.op_start-decode.code_start); if (!cpu.code.big) off&=0xffff;
+	a206_desc[d].op_off=off;
+	for (Bitu ct=0; ct<mf_functions_num; ct++)
+		if (mf_functions[ct].cap_slot>=0 && !(prior_ops_only && mf_functions[ct].pos >= decode.op_cache_pos))
+			a206_dslot[a206_dslot_used++]=(Bit8u)mf_functions[ct].cap_slot;
+	a206_cur_desc=(Bit16s)d;
+#endif
+}
+
+static void a206_emit_rebuild(Bit16s desc, Bit32u eip_change) {
+	if (desc<0 && !cpu.code.big) eip_change&=0xffff;
+	if (desc<0) {
+		for (Bitu d=a206_desc_num; d-- > 0; ) if (a206_desc[d].op_off==eip_change && a206_desc[d].prior_only) { desc=(Bit16s)d; break; }
+		if (desc<0) return;
+	}
+	Bitu st=a206_desc[desc].start, n=a206_desc[desc].n, first=0;
+	for (Bitu i=0; i<n; i++) if (!a206_prod[a206_dslot[st+i]].elided) first=i+1;
+	if (first>=n) return;
+	Bit32u data[1+2*A206B_CAP_SLOTS]; Bitu w=1;
+	for (Bitu i=first; i<n; i++) { Bitu sl=a206_dslot[st+i]; data[w++]=(Bit32u)a206_prod[sl].ftype; data[w++]=(Bit32u)A206B_CAP_OFF(sl); }
+	data[0]=(Bit32u)(n-first);
+	Bit8u * skip=cache.pos; cache_addd(0);
+	Bit8u * at=cache.pos; for (Bitu i=0; i<w; i++) cache_addd(data[i]);
+	*(Bit32u*)skip = 0x48000000 + (Bit32u)(cache.pos-skip);
+	gen_mov_dword_to_reg_imm(FC_OP1,(Bit32u)at);
+	gen_call_function_raw((void *)&dynrec_a206_rebuild);
+}
+#endif
+
+static void AcquireFlagsPriorOps(void) {
+#ifdef DRC_FLAGS_INVALIDATION
+	Bitu kept=0;
+	for (Bitu ct=0; ct<mf_functions_num; ct++)
+		if (mf_functions[ct].pos >= decode.op_cache_pos) mf_functions[kept++]=mf_functions[ct];
+	mf_functions_num=kept;
+#endif
+}
+

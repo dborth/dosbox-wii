@@ -75,6 +75,10 @@ Bits CPU_Core_Dyn_X86_Trap_Run(void);
 Bits CPU_Core_Dynrec_Run(void);
 Bits CPU_Core_Dynrec_Trap_Run(void);
 
+enum { JCFS_OTHER, JCFS_MAPPAGE, JCFS_CLEARTLB, JCFS_UNLINK, JCFS_ENABLE,
+       JCFS_CODEBIG, JCFS_N };
+void CPU_Core_Dynrec_JmpCacheFlush(Bitu src);
+
 void CPU_Enable_SkipAutoAdjust(void);
 void CPU_Disable_SkipAutoAdjust(void);
 void CPU_Reset_AutoAdjust(void);
@@ -475,6 +479,12 @@ struct CPUBlock {
 };
 
 extern CPUBlock cpu;
+
+static INLINE void CPU_SetCodeBig(bool big) {
+	if (cpu.code.big == big) return;
+	cpu.code.big = big;
+	CPU_Core_Dynrec_JmpCacheFlush(JCFS_CODEBIG);
+}
 
 static INLINE void CPU_SetFlagsd(Bitu word) {
 	Bitu mask=cpu.cpl ? FMASK_NORMAL : FMASK_ALL;

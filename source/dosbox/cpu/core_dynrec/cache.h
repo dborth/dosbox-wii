@@ -16,8 +16,22 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
+static inline void cache_codegen_write_mode(void) { Codegen::beginWrite(); }
+static inline void cache_codegen_exec_mode(void) { Codegen::endWrite(); }
 
 class CodePageHandlerDynRec;	// forward
+
+static INLINE void cache_direct_link_patch_raw(Bit8u* branch_pos, Bit8u* target_code) {
+	Bit32s disp = (Bit32s)(target_code - branch_pos);
+	*(Bit32u*)branch_pos = 0x48000000 | (((Bit32u)disp) & 0x03FFFFFC);
+	Codegen::markDirty(branch_pos, 4);
+}
+
+static void cache_direct_link_patch(Bit8u* branch_pos, Bit8u* target_code) {
+	cache_codegen_write_mode();
+	cache_direct_link_patch_raw(branch_pos, target_code);
+	cache_codegen_exec_mode();
+}
 
 // basic cache block representation
 class CacheBlockDynRec {
@@ -30,6 +44,20 @@ public:
 		link[index].to=toblock;
 		link[index].next=toblock->link[index].from;	// set target block
 		toblock->link[index].from=this;				// remember who links me
+		if (link[index].branch_addr && toblock->cache.start) {
+			Bit8u * target=toblock->cache.start;
+			if (toblock->fast_off_skip) {
+				if (toblock->fast_cls==fast_cls || toblock->fast_cls==2) {
+					if ((Bitu)toblock>(Bitu)this) {
+						target+=toblock->fast_off_skip;
+					} else {
+						target+=toblock->fast_off_r18;
+					}
+				} else {
+				}
+			}
+			cache_direct_link_patch(link[index].branch_addr, target);
+		}
 	}
 	struct {
 		Bit16u start,end;		// where in the page is the original code
@@ -53,7 +81,15 @@ public:
 		CacheBlockDynRec * to;		// this block can transfer control to the to-block
 		CacheBlockDynRec * next;
 		CacheBlockDynRec * from;	// the from-block can transfer control to this block
+		Bit8u * branch_addr;
+		Bit32u lin;
+		Bit8u m16;
 	} link[2];	// maximum two links (conditional jumps)
+	Bit32u entry_lin;
+	Bit16u fast_off_r18;
+	Bit16u fast_off_skip;
+	Bit8u  fast_cls;
+	Bit8u  fast_pad;
 	CacheBlockDynRec * crossblock;
 };
 
@@ -80,6 +116,32 @@ static CacheBlockDynRec * cache_blocks=NULL;
 static CacheBlockDynRec link_blocks[2];		// default linking (specially marked)
 
 
+#if defined(__WIIU__)
+#define INVMAP_PARK() (invmap_parked = smc_hist_park(phys_page, invalidation_map))
+#define SMC_HIST_MAX 1024
+static Bit8u ** smc_hist = NULL;
+static Bitu smc_hist_pages = 0, smc_hist_count = 0;
+static Bit8u * smc_hist_take(Bitu phys_page) {
+	if (!smc_hist || phys_page >= smc_hist_pages) return NULL;
+	return smc_hist[phys_page];
+}
+static bool smc_hist_park(Bitu phys_page, Bit8u * map) {
+	if (!smc_hist) {
+		smc_hist_pages = (Bitu)MEM_TotalPages();
+		smc_hist = (Bit8u **)calloc(smc_hist_pages, sizeof(Bit8u *));
+		if (!smc_hist) { smc_hist_pages = 0; return false; }
+	}
+	if (phys_page >= smc_hist_pages) return false;
+	if (smc_hist[phys_page] == map) return true;
+	if (smc_hist[phys_page]) return false;
+	if (smc_hist_count >= SMC_HIST_MAX) return false;
+	smc_hist[phys_page] = map; smc_hist_count++;
+	return true;
+}
+#else
+#define INVMAP_PARK() do {} while (0)
+#endif
+
 // the CodePageHandlerDynRec class provides access to the contained
 // cache blocks and intercepts writes to the code for special treatment
 /* Invalidation maps (4096 bytes, one per code page that is written to) come
@@ -92,11 +154,11 @@ static Bit8u * InvalidationMap_Get(void) {
 	Bit8u * map=invalidation_pool;
 	if (map) {
 		invalidation_pool=*(Bit8u **)map;
-		memset(map,0,4096);
+		memset(map,0,4096+4);
 		return map;
 	}
-	map=(Bit8u*)malloc(4096);
-	if (map) memset(map,0,4096);
+	map=(Bit8u*)malloc(4096+4);
+	if (map) memset(map,0,4096+4);
 	return map;
 }
 
@@ -109,6 +171,9 @@ class CodePageHandlerDynRec : public PageHandler {
 public:
 	CodePageHandlerDynRec() {
 		invalidation_map=NULL;
+#if defined(__WIIU__)
+		invmap_parked=false;
+#endif
 	}
 
 	void SetupAt(Bitu _phys_page,PageHandler * _old_pagehandler) {
@@ -128,19 +193,26 @@ public:
 		// initialize the maps with zero (no cache blocks as well as code present)
 		memset(&hash_map,0,sizeof(hash_map));
 		memset(&write_map,0,sizeof(write_map));
+#if defined(__WIIU__)
+		if (invalidation_map!=NULL && !invmap_parked) free(invalidation_map);
+		invalidation_map=smc_hist_take(phys_page);
+		invmap_parked=(invalidation_map!=NULL);
+#else
 		if (invalidation_map!=NULL) {
 			InvalidationMap_Put(invalidation_map);
 			invalidation_map=NULL;
 		}
+#endif
 	}
 
 	// clear out blocks that contain code which has been modified
-	bool InvalidateRange(Bitu start,Bitu end) {
+	bool InvalidateRange(Bitu start,Bitu end,bool from_jit=false) {
+		if (end>4095) end=4095;
 		Bits index=1+(end>>DYN_HASH_SHIFT);
-		bool is_current_block=false;	// if the current block is modified, it has to be exited as soon as possible
-
 		Bit32u ip_point=SegPhys(cs)+reg_eip;
 		ip_point=(PAGING_GetPhysicalPage(ip_point)-(phys_page<<12))+(ip_point&0xfff);
+		bool is_current_block=false;	// if the current block is modified, it has to be exited as soon as possible
+
 		while (index>=0) {
 			Bitu map=0;
 			// see if there is still some code in the range
@@ -152,7 +224,14 @@ public:
 				CacheBlockDynRec * nextblock=block->hash.next;
 				// test if this block is in the range
 				if (start<=block->page.end && end>=block->page.start) {
+					if (from_jit) {
+						CacheBlockDynRec * run=cache.block.running;
+						if (run && (block==run || block->crossblock==run)) is_current_block=true;
+					} else
 					if (ip_point<=block->page.end && ip_point>=block->page.start) is_current_block=true;
+					if (block == cache.block.running) {
+						is_current_block = true;
+					}
 					block->Clear();		// clear the block, decrements the write_map accordingly
 				}
 				block=nextblock;
@@ -174,11 +253,11 @@ public:
 			if (!active_count) Release();	// delay page releasing until active_count is zero
 			return;
 		} else if (!invalidation_map) {
-			invalidation_map=InvalidationMap_Get();
-			memset(invalidation_map,0,4096);
+			invalidation_map=InvalidationMap_Get(); INVMAP_PARK();
+			memset(invalidation_map,0,4096+4);
 		}
 		invalidation_map[addr]++;
-		InvalidateRange(addr,addr);
+		if (InvalidateRange(addr,addr)) { cpu.exception.which=SMC_CURRENT_BLOCK; }
 	}
 	void writew(PhysPt addr,Bitu val){
 		addr&=4095;
@@ -191,8 +270,8 @@ public:
 			if (!active_count) Release();	// delay page releasing until active_count is zero
 			return;
 		} else if (!invalidation_map) {
-			invalidation_map=InvalidationMap_Get();
-			memset(invalidation_map,0,4096);
+			invalidation_map=InvalidationMap_Get(); INVMAP_PARK();
+			memset(invalidation_map,0,4096+4);
 		}
 #if !defined(C_UNALIGNED_MEMORY)
 		host_writew(&invalidation_map[addr],
@@ -200,7 +279,7 @@ public:
 #else
 		(*(Bit16u*)&invalidation_map[addr])+=0x101;
 #endif
-		InvalidateRange(addr,addr+1);
+		if (InvalidateRange(addr,addr+1)) { cpu.exception.which=SMC_CURRENT_BLOCK; }
 	}
 	void writed(PhysPt addr,Bitu val){
 		addr&=4095;
@@ -213,8 +292,8 @@ public:
 			if (!active_count) Release();	// delay page releasing until active_count is zero
 			return;
 		} else if (!invalidation_map) {
-			invalidation_map=InvalidationMap_Get();
-			memset(invalidation_map,0,4096);
+			invalidation_map=InvalidationMap_Get(); INVMAP_PARK();
+			memset(invalidation_map,0,4096+4);
 		}
 #if !defined(C_UNALIGNED_MEMORY)
 		host_writed(&invalidation_map[addr],
@@ -222,7 +301,7 @@ public:
 #else
 		(*(Bit32u*)&invalidation_map[addr])+=0x1010101;
 #endif
-		InvalidateRange(addr,addr+3);
+		if (InvalidateRange(addr,addr+3)) { cpu.exception.which=SMC_CURRENT_BLOCK; }
 	}
 	bool writeb_checked(PhysPt addr,Bitu val) {
 		addr&=4095;
@@ -236,11 +315,11 @@ public:
 			}
 		} else {
 			if (!invalidation_map) {
-				invalidation_map=InvalidationMap_Get();
-				memset(invalidation_map,0,4096);
+				invalidation_map=InvalidationMap_Get(); INVMAP_PARK();
+				memset(invalidation_map,0,4096+4);
 			}
 			invalidation_map[addr]++;
-			if (InvalidateRange(addr,addr)) {
+			if (InvalidateRange(addr,addr,true)) {
 				cpu.exception.which=SMC_CURRENT_BLOCK;
 				return true;
 			}
@@ -260,8 +339,8 @@ public:
 			}
 		} else {
 			if (!invalidation_map) {
-				invalidation_map=InvalidationMap_Get();
-				memset(invalidation_map,0,4096);
+				invalidation_map=InvalidationMap_Get(); INVMAP_PARK();
+				memset(invalidation_map,0,4096+4);
 			}
 #if !defined(C_UNALIGNED_MEMORY)
 			host_writew(&invalidation_map[addr],
@@ -269,7 +348,7 @@ public:
 #else
 			(*(Bit16u*)&invalidation_map[addr])+=0x101;
 #endif
-			if (InvalidateRange(addr,addr+1)) {
+			if (InvalidateRange(addr,addr+1,true)) {
 				cpu.exception.which=SMC_CURRENT_BLOCK;
 				return true;
 			}
@@ -289,8 +368,8 @@ public:
 			}
 		} else {
 			if (!invalidation_map) {
-				invalidation_map=InvalidationMap_Get();
-				memset(invalidation_map,0,4096);
+				invalidation_map=InvalidationMap_Get(); INVMAP_PARK();
+				memset(invalidation_map,0,4096+4);
 			}
 #if !defined(C_UNALIGNED_MEMORY)
 			host_writed(&invalidation_map[addr],
@@ -298,7 +377,7 @@ public:
 #else
 			(*(Bit32u*)&invalidation_map[addr])+=0x1010101;
 #endif
-			if (InvalidateRange(addr,addr+3)) {
+			if (InvalidateRange(addr,addr+3,true)) {
 				cpu.exception.which=SMC_CURRENT_BLOCK;
 				return true;
 			}
@@ -360,7 +439,7 @@ public:
 
 	void Release(void) {
 		MEM_SetPageHandler(phys_page,1,old_pagehandler);	// revert to old handler
-		PAGING_ClearTLB();
+		PAGING_ClearTLBKeepJC();
 
 		// remove page from the lists
 		if (prev) prev->next=next;
@@ -402,10 +481,14 @@ public:
 	HostPt GetHostWritePt(Bitu phys_page) {
 		return GetHostReadPt( phys_page );
 	}
+	Bitu GetPhysPage(void) const { return phys_page; }
 public:
 	// the write map, there are write_map[i] cache blocks that cover the byte at address i
-	Bit8u write_map[4096];
+	Bit8u write_map[4096+4];
 	Bit8u * invalidation_map;
+#if defined(__WIIU__)
+	bool invmap_parked;
+#endif
 	CodePageHandlerDynRec * next, * prev;	// page linking
 private:
 	PageHandler * old_pagehandler;
@@ -419,6 +502,64 @@ private:
 	Bitu phys_page;
 };
 
+
+#define DRC_JC_BITS   10
+#define DRC_JC_SIZE   (1 << DRC_JC_BITS)
+#define DRC_JC_MASK   (DRC_JC_SIZE - 1)
+
+struct DrcJmpCacheEntry {
+	Bit32u   lin_addr;
+	Bit8u  * code;
+};
+
+static DrcJmpCacheEntry drc_jmp_cache[DRC_JC_SIZE] __attribute__((aligned(32)));
+#if defined(__WIIU__)
+#define DRC_JC_TRACK 64
+static Bit16u drc_jc_used[DRC_JC_TRACK];
+static Bitu   drc_jc_nused = 0;
+static bool   drc_jc_used_overflow = true;
+#endif
+
+static INLINE Bitu drc_jc_index(Bit32u lin) { return lin & DRC_JC_MASK; }
+
+static void drc_jmp_cache_flush_all(Bitu src) {
+#if defined(__WIIU__)
+	if (!drc_jc_used_overflow) {
+		for (Bitu k = 0; k < drc_jc_nused; k++) {
+			DrcJmpCacheEntry *e = &drc_jmp_cache[drc_jc_used[k]];
+			e->lin_addr = 0;
+			e->code     = 0;
+		}
+		drc_jc_nused = 0;
+		return;
+	}
+	drc_jc_nused = 0;
+	drc_jc_used_overflow = false;
+#endif
+	memset(drc_jmp_cache, 0, sizeof(drc_jmp_cache));
+}
+
+static void drc_jmp_cache_remove_code(Bit8u * code, Bitu size) {
+	for (Bitu i = 0; i < DRC_JC_SIZE; i++) {
+		if (drc_jmp_cache[i].code >= code &&
+		    drc_jmp_cache[i].code <  code + size) {
+			drc_jmp_cache[i].lin_addr = 0;
+			drc_jmp_cache[i].code     = 0;
+		}
+	}
+}
+
+static void drc_jmp_cache_insert(Bit32u lin, CacheBlockDynRec * block) {
+	Bitu i = drc_jc_index(lin);
+#if defined(__WIIU__)
+	if (!drc_jmp_cache[i].lin_addr && !drc_jc_used_overflow) {
+		if (drc_jc_nused < DRC_JC_TRACK) drc_jc_used[drc_jc_nused++] = (Bit16u)i;
+		else drc_jc_used_overflow = true;
+	}
+#endif
+	drc_jmp_cache[i].code     = block->cache.start;
+	drc_jmp_cache[i].lin_addr = lin;
+}
 
 static INLINE void cache_addunusedblock(CacheBlockDynRec * block) {
 	// block has become unused, add it to the freelist
@@ -436,9 +577,14 @@ static CacheBlockDynRec * cache_getblock(void) {
 }
 
 void CacheBlockDynRec::Clear(void) {
+	if (hash.index) {
+		drc_jmp_cache_remove_code(cache.start, cache.size);
+	}
 	Bitu ind;
 	// check if this is not a cross page block
-	if (hash.index) for (ind=0;ind<2;ind++) {
+	if (hash.index) {
+		cache_codegen_write_mode();
+		for (ind=0;ind<2;ind++) {
 		CacheBlockDynRec * fromlink=link[ind].from;
 		link[ind].from=0;
 		while (fromlink) {
@@ -446,7 +592,10 @@ void CacheBlockDynRec::Clear(void) {
 			// clear the next-link and let the block point to the standard linkcode
 			fromlink->link[ind].next=0;
 			fromlink->link[ind].to=&link_blocks[ind];
-
+			if (fromlink->link[ind].branch_addr) {
+				cache_direct_link_patch_raw(fromlink->link[ind].branch_addr,
+				                            link_blocks[ind].cache.start);
+			}
 			fromlink=nextlink;
 		}
 		if (link[ind].to!=&link_blocks[ind]) {
@@ -462,6 +611,8 @@ void CacheBlockDynRec::Clear(void) {
 				LOG(LOG_CPU,LOG_ERROR)("Cache anomaly. please investigate");
 			}
 		}
+		}
+		cache_codegen_exec_mode();
 	} else
 		cache_addunusedblock(this);
 	if (crossblock) {
@@ -489,8 +640,9 @@ static CacheBlockDynRec * cache_openblock(void) {
 	// check for enough space in this block
 	Bitu size=block->cache.size;
 	CacheBlockDynRec * nextblock=block->cache.next;
-	if (block->page.handler)
+	if (block->page.handler) {
 		block->Clear();
+	}
 	// block size must be at least CACHE_MAXSIZE
 	while (size<CACHE_MAXSIZE) {
 		if (!nextblock)
@@ -498,8 +650,9 @@ static CacheBlockDynRec * cache_openblock(void) {
 		// merge blocks
 		size+=nextblock->cache.size;
 		CacheBlockDynRec * tempblock=nextblock->cache.next;
-		if (nextblock->page.handler)
+		if (nextblock->page.handler) {
 			nextblock->Clear();
+		}
 		// block is free now
 		cache_addunusedblock(nextblock);
 		nextblock=tempblock;
@@ -509,6 +662,15 @@ skipresize:
 	block->cache.size=size;
 	block->cache.next=nextblock;
 	cache.pos=block->cache.start;
+	block->fast_off_r18=0;
+	block->fast_off_skip=0;
+	block->fast_cls=0;
+	block->link[0].lin=0;
+	block->link[1].lin=0;
+	block->link[0].m16=0;
+	block->link[1].m16=0;
+	block->link[0].branch_addr=0;
+	block->link[1].branch_addr=0;
 	return block;
 }
 
@@ -526,6 +688,7 @@ static void cache_closeblock(void) {
 	if (written>block->cache.size) {
 		if (!block->cache.next) {
 			if (written>block->cache.size+CACHE_MAXSIZE) E_Exit("CacheBlock overrun 1 %d",written-block->cache.size);
+			block->cache.size=((written-1)|(CACHE_ALIGN-1))+1;
 		} else E_Exit("CacheBlock overrun 2 written %d size %d",written,block->cache.size);
 	} else {
 		Bitu new_size;
@@ -576,7 +739,7 @@ static INLINE void cache_addq(Bit64u val) {
 }
 
 
-static void dyn_return(BlockReturn retcode,bool ret_exception);
+static void dyn_return(BlockReturn retcode,bool ret_exception,bool skip_flush);
 static void dyn_run_code(void);
 static void cache_block_before_close(void);
 static void cache_block_closing(Bit8u* block_start,Bitu block_size);
@@ -653,7 +816,7 @@ static bool cache_init(bool enable) {
 		link_blocks[0].cache.start=cache.pos;
 		// link code that returns with a special return code
 		// must be less than 32 bytes
-		dyn_return(BR_Link1,false);
+		dyn_return(BR_Link1,false,false);
 		cache_block_before_close();
 		cache_block_closing(link_blocks[0].cache.start, cache.pos-link_blocks[0].cache.start);
 
@@ -661,7 +824,7 @@ static bool cache_init(bool enable) {
 		link_blocks[1].cache.start=cache.pos;
 		// link code that returns with a special return code
 		// must be less than 32 bytes
-		dyn_return(BR_Link2,false);
+		dyn_return(BR_Link2,false,false);
 		cache_block_before_close();
 		cache_block_closing(link_blocks[1].cache.start, cache.pos-link_blocks[1].cache.start);
 		Codegen::endWrite();
@@ -675,6 +838,7 @@ static bool cache_init(bool enable) {
 			newpage->next=cache.free_pages;
 			cache.free_pages=newpage;
 		}
+		drc_jmp_cache_flush_all(JCFS_OTHER);
 	}
 	return true;
 }
@@ -692,6 +856,7 @@ static bool cache_lent=false;
 static bool cache_lend(Bit8u ** base,size_t * size) {
 	if (!cache_initialized || cache_lent || !Codegen::isPlainMemory()) return false;
 	while (cache.used_pages) cache.used_pages->ClearRelease();
+	drc_jmp_cache_flush_all(JCFS_OTHER);
 	cache_lent=true;
 	*base=cache_code;
 	*size=cache_total;
@@ -714,6 +879,7 @@ static void cache_flush(void) {
 }
 
 static void cache_close(void) {
+	drc_jmp_cache_flush_all(JCFS_OTHER);
 /*	for (;;) {
 		if (cache.used_pages) {
 			CodePageHandler * cpage=cache.used_pages;
@@ -737,3 +903,4 @@ static void cache_close(void) {
 	cache_code_link_blocks = NULL;
 	cache_initialized = false; */
 }
+

@@ -16,13 +16,44 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-
-
 #include "decoder_basic.h"
 #include "operators.h"
 #include "decoder_opcodes.h"
 
 #include "dyn_fpu.h"
+
+static void dyn_emit_running_store(void) {
+	// every codeblock that is run sets cache.block.running to itself
+	// so the block linking knows the last executed block
+	gen_mov_direct_ptr(&cache.block.running,(DRC_PTR_SIZE_IM)decode.block);
+}
+
+static void dyn_emit_cycle_check(void) {
+	// start with the cycles check
+	gen_mov_word_to_reg(FC_RETOP,&CPU_Cycles,true);
+	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_leqzero(FC_RETOP);
+	save_info_dynrec[used_save_info_dynrec].type=cycle_check;
+	used_save_info_dynrec++;
+}
+
+static void dyn_emit_flat_r18(void) {
+	bool block_flat = !paging.enabled;
+	bool block_identity = false;
+	if (!block_flat && paging.enabled && PAGING_IdentityMapped()) {
+		block_identity = true;
+	}
+	decode.block->fast_cls = block_flat ? 0 : (block_identity ? 1 : 2);
+	decode.mem_cls = block_flat ? 1 : (block_identity ? 2 : 3);
+	if (block_flat) {
+		Bit32u mb = (Bit32u)MemBase;
+		IMM_OP(15, FC_FLAT_MEMBASE, 0, mb >> 16);
+		IMM_OP(24, FC_FLAT_MEMBASE, FC_FLAT_MEMBASE, mb);
+	} else if (block_identity) {
+		Bit32u tlb_addr = (Bit32u)&paging.tlb.read[0];
+		IMM_OP(15, FC_FLAT_MEMBASE, 0, tlb_addr >> 16);
+		IMM_OP(24, FC_FLAT_MEMBASE, FC_FLAT_MEMBASE, tlb_addr);
+	}
+}
 
 /*
 	The function CreateCacheBlock translates the instruction stream
@@ -41,31 +72,54 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	decode.page.invmap=codepage->invalidation_map;
 	decode.page.first=start >> 12;
 	decode.active_block=decode.block=cache_openblock();
+	decode.block->entry_lin=(Bit32u)start;
+#if C_TARGETCPU == POWERPC
+	block_ptr = 0;
+#endif
 	decode.block->page.start=(Bit16u)decode.page.index;
 	codepage->AddCacheBlock(decode.block);
 
 	InitFlagsOptimization();
 
-	// every codeblock that is run sets cache.block.running to itself
-	// so the block linking knows the last executed block
-	gen_mov_direct_ptr(&cache.block.running,(DRC_PTR_SIZE_IM)decode.block);
-
-	// start with the cycles check
-	gen_mov_word_to_reg(FC_RETOP,&CPU_Cycles,true);
-	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_leqzero(FC_RETOP);
-	save_info_dynrec[used_save_info_dynrec].type=cycle_check;
-	used_save_info_dynrec++;
+	dyn_emit_flat_r18();
+	decode.block->fast_off_r18 = (Bit16u)(cache.pos - decode.block->cache.start);
+	dyn_emit_cycle_check();
+	decode.block->fast_off_skip = (Bit16u)(cache.pos - decode.block->cache.start);
+	dyn_emit_running_store();
 
 	decode.cycles=0;
+	decode.page_abort=false;
+	decode.op_cache_pos=cache.pos;
+	decode.cc_fusion_op=CC_FUSION_NONE;
+	decode.cc_fusion_cycle=(Bitu)-1;
+	decode.ds_local_valid=false;
+	decode.loop_head_pos=cache.pos;
+	decode.loop_head_cycles=0;
+	decode.backedge_taken=false;
+	decode.jmp_followed=false;
 	while (max_opcodes--) {
+		if (cache.pos - decode.block->cache.start > CACHE_MAXSIZE - 512)
+			break;
 		// Init prefixes
 		decode.big_addr=cpu.code.big;
 		decode.big_op=cpu.code.big;
 		decode.seg_prefix=0;
 		decode.seg_prefix_used=false;
 		decode.rep=REP_NONE;
+		if (GCC_UNLIKELY(decode.page_abort)) {
+			cache.pos=decode.op_cache_pos;
+			goto illegalopcode;
+		}
 		decode.cycles++;
 		decode.op_start=decode.code;
+		decode.op_cache_pos=cache.pos;
+#if defined(__WIIU__)
+		a206_cur_desc=-1;
+#endif
+		if (GCC_UNLIKELY((decode.op_start&4095)>4081) &&
+		    GCC_UNLIKELY(!decode_nextpage_ok())) {
+			goto illegalopcode;
+		}
 restart_prefix:
 		Bitu opcode;
 		if (!decode.page.invmap) opcode=decode_fetchb();
@@ -135,13 +189,37 @@ restart_prefix:
 
 		// instructions 'op reg16/32,imm16/32'
 		case 0x05:dyn_dop_word_imm(DOP_ADD,DRC_REG_EAX);break;
+#if defined(__WIIU__)
+		case 0x0d:dyn_dop_word_imm(DOP_OR,DRC_REG_EAX);break;
+#else
 		case 0x0d:dyn_dop_word_imm_old(DOP_OR,DRC_REG_EAX,decode.big_op ? decode_fetchd() :  decode_fetchw());break;
+#endif
+#if defined(__WIIU__)
+		case 0x15:dyn_dop_word_imm(DOP_ADC,DRC_REG_EAX);break;
+#else
 		case 0x15:dyn_dop_word_imm_old(DOP_ADC,DRC_REG_EAX,decode.big_op ? decode_fetchd() :  decode_fetchw());break;
+#endif
+#if defined(__WIIU__)
+		case 0x1d:dyn_dop_word_imm(DOP_SBB,DRC_REG_EAX);break;
+#else
 		case 0x1d:dyn_dop_word_imm_old(DOP_SBB,DRC_REG_EAX,decode.big_op ? decode_fetchd() :  decode_fetchw());break;
+#endif
 		case 0x25:dyn_dop_word_imm(DOP_AND,DRC_REG_EAX);break;
+#if defined(__WIIU__)
+		case 0x2d:dyn_dop_word_imm(DOP_SUB,DRC_REG_EAX);break;
+#else
 		case 0x2d:dyn_dop_word_imm_old(DOP_SUB,DRC_REG_EAX,decode.big_op ? decode_fetchd() :  decode_fetchw());break;
+#endif
+#if defined(__WIIU__)
+		case 0x35:dyn_dop_word_imm(DOP_XOR,DRC_REG_EAX);break;
+#else
 		case 0x35:dyn_dop_word_imm_old(DOP_XOR,DRC_REG_EAX,decode.big_op ? decode_fetchd() :  decode_fetchw());break;
+#endif
+#if defined(__WIIU__)
+		case 0x3d:dyn_dop_word_imm(DOP_CMP,DRC_REG_EAX);break;
+#else
 		case 0x3d:dyn_dop_word_imm_old(DOP_CMP,DRC_REG_EAX,decode.big_op ? decode_fetchd() :  decode_fetchw());break;
+#endif
 
 		// push segment register onto stack
 		case 0x06:dyn_push_seg(DRC_SEG_ES);break;
@@ -187,29 +265,55 @@ restart_prefix:
 					if ((reg_flags & FLAG_VM) || (!cpu.pmode)) goto illegalopcode;
 					dyn_larlsl(false);
 					break; */
+				case 0x02:
+					if ((reg_flags & FLAG_VM) || (!cpu.pmode)) goto illegalopcode;
+					dyn_larlsl(true);
+					break;
+				case 0x03:
+					if ((reg_flags & FLAG_VM) || (!cpu.pmode)) goto illegalopcode;
+					dyn_larlsl(false);
+					break;
+				case 0x06:dyn_clts();break;
 
 				case 0x20:dyn_mov_from_crx();break;
 				case 0x22:dyn_mov_to_crx();goto finish_block;
+				case 0x21:dyn_mov_from_drx();break;
+				case 0x23:dyn_mov_to_drx();goto finish_block;
+				case 0xa3:dyn_bitop_evgv(0);break;
+				case 0xab:dyn_bitop_evgv(1);break;
+				case 0xb3:dyn_bitop_evgv(2);break;
+				case 0xbb:dyn_bitop_evgv(3);break;
+				case 0xba:
+					dyn_get_modrm();
+					if (GCC_UNLIKELY(decode.modrm.reg<4)) goto illegalopcode;
+					dyn_grp8_evib();
+					break;
 
 				// short conditional jumps
 				case 0x80:case 0x81:case 0x82:case 0x83:case 0x84:case 0x85:case 0x86:case 0x87:	
 				case 0x88:case 0x89:case 0x8a:case 0x8b:case 0x8c:case 0x8d:case 0x8e:case 0x8f:	
 					dyn_branched_exit((BranchTypes)(dual_code&0xf),
 						decode.big_op ? (Bit32s)decode_fetchd() : (Bit16s)decode_fetchw());
+					if (decode.backedge_taken) { decode.backedge_taken=false; break; }
 					goto finish_block;
 
-				// conditional byte set instructions
-/*				case 0x90:case 0x91:case 0x92:case 0x93:case 0x94:case 0x95:case 0x96:case 0x97:	
+				case 0x90:case 0x91:case 0x92:case 0x93:case 0x94:case 0x95:case 0x96:case 0x97:	
 				case 0x98:case 0x99:case 0x9a:case 0x9b:case 0x9c:case 0x9d:case 0x9e:case 0x9f:	
 					dyn_set_byte_on_condition((BranchTypes)(dual_code&0xf));
 					AcquireFlags(FMASK_TEST);
-					break; */
+					break;
 
 				// push/pop segment registers
 				case 0xa0:dyn_push_seg(DRC_SEG_FS);break;
 				case 0xa1:dyn_pop_seg(DRC_SEG_FS);break;
 				case 0xa8:dyn_push_seg(DRC_SEG_GS);break;
 				case 0xa9:dyn_pop_seg(DRC_SEG_GS);break;
+
+				case 0xb2:
+					dyn_get_modrm();
+					if (GCC_UNLIKELY(decode.modrm.mod==3)) goto illegalopcode;
+					dyn_load_seg_off_ea(DRC_SEG_SS);
+					break;
 
 				// double shift instructions
 				case 0xa4:dyn_dshift_ev_gv(true,true);break;
@@ -240,6 +344,15 @@ restart_prefix:
 				case 0xbe:dyn_movx_ev_gb(true);break;
 				case 0xbf:dyn_movx_ev_gw(true);break;
 
+				case 0xbc:dyn_bsf_word();InvalidateFlags();break;
+				case 0xbd:dyn_bsr_word();InvalidateFlags();break;
+
+				case 0xc8:case 0xc9:case 0xca:case 0xcb:
+				case 0xcc:case 0xcd:case 0xce:case 0xcf:
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLDSLOW) goto illegalopcode;
+					dyn_bswap(dual_code&7);
+					break;
+
 				default:
 #if DYN_LOG
 //					LOG_MSG("Unhandled dual opcode 0F%02X",dual_code);
@@ -266,12 +379,17 @@ restart_prefix:
 			break;
 
 		case 0x60:
+			gen_regmap_flush();
 			if (decode.big_op) gen_call_function_raw((void *)&dynrec_pusha_dword);
 			else gen_call_function_raw((void *)&dynrec_pusha_word);
+			dyn_check_exception_committed(DRC_CC_NEXT);
 			break;
 		case 0x61:
+			gen_regmap_flush();
 			if (decode.big_op) gen_call_function_raw((void *)&dynrec_popa_dword);
 			else gen_call_function_raw((void *)&dynrec_popa_word);
+			DRC_EMIT_PF_CHECK();
+			gen_regmap_reload();
 			break;
 
 //		case 0x62: BOUND missing
@@ -297,7 +415,8 @@ restart_prefix:
 		// short conditional jumps
 		case 0x70:case 0x71:case 0x72:case 0x73:case 0x74:case 0x75:case 0x76:case 0x77:	
 		case 0x78:case 0x79:case 0x7a:case 0x7b:case 0x7c:case 0x7d:case 0x7e:case 0x7f:	
-			dyn_branched_exit((BranchTypes)(opcode&0xf),(Bit8s)decode_fetchb());	
+			dyn_branched_exit((BranchTypes)(opcode&0xf),(Bit8s)decode_fetchb());
+			if (decode.backedge_taken) { decode.backedge_taken=false; break; }
 			goto finish_block;
 
 		// 'op []/reg8,imm8'
@@ -355,16 +474,18 @@ restart_prefix:
 			AcquireFlags(FMASK_TEST);
 			gen_call_function_I((void *)&CPU_PUSHF,decode.big_op);
 			dyn_check_exception(FC_RETOP);
+			dyn_check_exception_committed(DRC_CC_NEXT);
 			break;
 		case 0x9d:	// popf
 			gen_call_function_I((void *)&CPU_POPF,decode.big_op);
 			dyn_check_exception(FC_RETOP);
 			dyn_check_irqrequest();
 			InvalidateFlags();
+			decode.cc_fusion_op = CC_FUSION_NONE;
 			break;
 
 		case 0x9e:dyn_sahf();break;
-//		case 0x9f: LAHF missing
+		case 0x9f:dyn_lahf();break;
 
 		// 'mov al/ax,[]'
 		case 0xa0:
@@ -382,11 +503,12 @@ restart_prefix:
 			break;
 
 
-//		case 0xa6 to 0xaf string operations, some missing
-
 		// movsb/w/d
 		case 0xa4:dyn_string(STR_MOVSB);break;
 		case 0xa5:dyn_string(decode.big_op ? STR_MOVSD : STR_MOVSW);break;
+
+		case 0xa6:dyn_string(STR_CMPSB);break;
+		case 0xa7:dyn_string(decode.big_op ? STR_CMPSD : STR_CMPSW);break;
 
 		// stosb/w/d
 		case 0xaa:dyn_string(STR_STOSB);break;
@@ -396,6 +518,8 @@ restart_prefix:
 		case 0xac:dyn_string(STR_LODSB);break;
 		case 0xad:dyn_string(decode.big_op ? STR_LODSD : STR_LODSW);break;
 
+		case 0xae:dyn_string(STR_SCASB);break;
+		case 0xaf:dyn_string(decode.big_op ? STR_SCASD : STR_SCASW);break;
 
 		// 'test reg8/16/32,imm8/16/32'
 		case 0xa8:dyn_dop_byte_imm(DOP_TEST,DRC_REG_EAX,0);break;
@@ -456,7 +580,7 @@ restart_prefix:
 //		case 0xd5: AAD missing
 
 //		case 0xd6: SALC missing
-//		case 0xd7: XLAT missing
+		case 0xd7:dyn_xlat();break;
 
 
 #ifdef CPU_FPU
@@ -489,10 +613,18 @@ restart_prefix:
 
 
 		// loop instructions
-		case 0xe0:dyn_loop(LOOP_NE);goto finish_block;
-		case 0xe1:dyn_loop(LOOP_E);goto finish_block;
-		case 0xe2:dyn_loop(LOOP_NONE);goto finish_block;
-		case 0xe3:dyn_loop(LOOP_JCXZ);goto finish_block;
+		case 0xe0:dyn_loop(LOOP_NE);
+			if (decode.backedge_taken) { decode.backedge_taken=false; break; }
+			goto finish_block;
+		case 0xe1:dyn_loop(LOOP_E);
+			if (decode.backedge_taken) { decode.backedge_taken=false; break; }
+			goto finish_block;
+		case 0xe2:dyn_loop(LOOP_NONE);
+			if (decode.backedge_taken) { decode.backedge_taken=false; break; }
+			goto finish_block;
+		case 0xe3:dyn_loop(LOOP_JCXZ);
+			if (decode.backedge_taken) { decode.backedge_taken=false; break; }
+			goto finish_block;
 
 
 		// 'in al/ax/eax,port_imm'
@@ -517,6 +649,8 @@ restart_prefix:
 		// 'jmp near imm16/32'
 		case 0xe9:
 			dyn_exit_link(decode.big_op ? (Bit32s)decode_fetchd() : (Bit16s)decode_fetchw());
+			if (decode.backedge_taken) { decode.backedge_taken=false; break; }
+			if (decode.jmp_followed) { decode.jmp_followed=false; break; }
 			goto finish_block;
 		// 'jmp far'
 		case 0xea:
@@ -525,6 +659,8 @@ restart_prefix:
 		// 'jmp short imm8'
 		case 0xeb:
 			dyn_exit_link((Bit8s)decode_fetchb());
+			if (decode.backedge_taken) { decode.backedge_taken=false; break; }
+			if (decode.jmp_followed) { decode.jmp_followed=false; break; }
 			goto finish_block;
 
 
@@ -537,34 +673,37 @@ restart_prefix:
 			goto restart_prefix;
 
 		case 0xf5:		//CMC
-			gen_call_function_raw((void*)dynrec_cmc);
+			gen_call_function_raw((void*)dynrec_cmc, true, true);
+			decode.cc_fusion_op = CC_FUSION_NONE;
 			break;
 		case 0xf8:		//CLC
-			gen_call_function_raw((void*)dynrec_clc);
+			gen_call_function_raw((void*)dynrec_clc, true, true);
+			decode.cc_fusion_op = CC_FUSION_NONE;
 			break;
 		case 0xf9:		//STC
-			gen_call_function_raw((void*)dynrec_stc);
+			gen_call_function_raw((void*)dynrec_stc, true, true);
+			decode.cc_fusion_op = CC_FUSION_NONE;
 			break;
 
 		case 0xf6:dyn_grp3_eb();break;
 		case 0xf7:dyn_grp3_ev();break;
 
 		case 0xfa:		//CLI
-			gen_call_function_raw((void *)&CPU_CLI);
+			gen_call_function_raw((void *)&CPU_CLI, true, true);
 			dyn_check_exception(FC_RETOP);
 			break;
 		case 0xfb:		//STI
-			gen_call_function_raw((void *)&CPU_STI);
+			gen_call_function_raw((void *)&CPU_STI, true, true);
 			dyn_check_exception(FC_RETOP);
 			dyn_check_irqrequest();
 			if (max_opcodes<=0) max_opcodes=1;		//Allow 1 extra opcode
 			break;
 
 		case 0xfc:		//CLD
-			gen_call_function_raw((void*)dynrec_cld);
+			gen_call_function_raw((void*)dynrec_cld, true, true);
 			break;
 		case 0xfd:		//STD
-			gen_call_function_raw((void*)dynrec_std);
+			gen_call_function_raw((void*)dynrec_std, true, true);
 			break;
 
 		case 0xfe:
@@ -576,6 +715,8 @@ restart_prefix:
 				break;
 			case 1:
 				goto core_close_block;
+			case 3:
+				goto core_close_block_noprobe;
 			case 2:
 				goto illegalopcode;
 			default:
@@ -591,12 +732,18 @@ restart_prefix:
 		}
 	}
 	// link to next block because the maximum number of opcodes has been reached
-	dyn_set_eip_end();
+	decode.block->link[0].lin=(Bit32u)decode.code;
+	decode.block->link[0].m16=!cpu.code.big;
 	dyn_reduce_cycles();
-	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlockDynRec,cache.start));
+	gen_direct_link(decode.block, 0);
 	dyn_closeblock();
     goto finish_block;
 core_close_block:
+	dyn_reduce_cycles();
+	dyn_return(BR_Normal);
+	dyn_closeblock();
+	goto finish_block;
+core_close_block_noprobe:
 	dyn_reduce_cycles();
 	dyn_return(BR_Normal);
 	dyn_closeblock();

@@ -783,6 +783,39 @@ static struct vg {
 	VGA_Empty_Handler			empty;
 } vgaph;
 
+WIIU_VGA_FW wiiu_vga_fw;
+
+void WIIU_VGA_Fastwrite_Refresh(void) {
+	wiiu_vga_fw.linear    = vga.mem.linear;
+#if defined(VGA_KEEP_CHANGES)
+	wiiu_vga_fw.changemap = vga.changes.map;
+	wiiu_vga_fw.wrmask_p  = &vga.changes.writeMask;
+#endif
+	wiiu_vga_fw.fmm_p     = &vga.config.full_map_mask;
+	wiiu_vga_fw.fnmm_p    = &vga.config.full_not_map_mask;
+	bool paging_ok = !paging.enabled;
+	if (!paging_ok) paging_ok = PAGING_IdentityMapped() &&
+		PAGING_A0Identity();
+	wiiu_vga_fw.emit_ok =
+		MEM_GetPageHandler(VGA_PAGE_A0) == (PageHandler*)&vgaph.uvga;
+	wiiu_vga_fw.ok =
+		vga.mem.linear != NULL &&
+#if defined(VGA_KEEP_CHANGES)
+		vga.changes.map != NULL &&
+#endif
+		wiiu_vga_fw.emit_ok &&
+		vga.svga.bank_write_full == 0 &&
+		(vgapages.mask & 0xffff) == 0xffff &&
+		(vgapages.mask & 0xA0000) == 0 &&
+		(vga.vmemwrap >> 2) - 1 >= 0xffff &&
+		vga.config.write_mode == 0 &&
+		vga.config.data_rotate == 0 &&
+		vga.config.full_not_enable_set_reset == 0xffffffffu &&
+		vga.config.raster_op == 0 &&
+		vga.config.full_bit_mask == 0xffffffffu &&
+		paging_ok;
+}
+
 void VGA_ChangedBank(void) {
 #ifndef VGA_LFB_MAPPED
 	//If the mode is accurate than the correct mapper must have been installed already
@@ -934,6 +967,7 @@ void VGA_SetupHandlers(void) {
 		MEM_SetPageHandler(VGA_PAGE_A0, 16, &vgaph.mmio);
 range_done:
 	PAGING_ClearTLB();
+	WIIU_VGA_Fastwrite_Refresh();
 }
 
 void VGA_StartUpdateLFB(void) {

@@ -30,6 +30,7 @@
 #include "debug.h"
 #include "setup.h"
 #include "drivers/BulkMemory.h"
+#include "vga.h"
 
 extern bool do_pse;
 
@@ -684,7 +685,30 @@ bool PAGING_ForcePageInit(Bitu lin_addr) {
 	return false;
 }
 
-#if defined(USE_FULL_TLB)
+bool PAGING_RangeIdentity(Bitu lin_page,Bitu count) {
+	if (!paging.enabled) return true;
+	const Bitu ram_top=(Bitu)MEM_TotalPages() << 12;
+	if (paging.base.addr+4096>ram_top) return false;
+	for (Bitu p=lin_page;p<lin_page+count;p++) {
+		X86PageEntry pde,pte;
+		pde.load=phys_readd(paging.base.addr+(p >> 10)*4);
+		if (!pde.block.p || !pde.block.wr || !pde.block.us) return false;
+		if (do_pse && pde.dirblock.ps) return false;
+		const Bitu table=(Bitu)pde.block.base << 12;
+		if (table+4096>ram_top) return false;
+		pte.load=phys_readd(table+(p & 0x3ff)*4);
+		if (!pte.block.p || !pte.block.wr || !pte.block.us || !pte.block.d) return false;
+		if (pte.block.base!=p) return false;
+	}
+	return true;
+}
+
+static bool s_a0_identity=false;
+static void PAGING_RecomputeA0Identity(void) {
+	s_a0_identity=paging.enabled && PAGING_RangeIdentity(0xA0,16);
+}
+bool PAGING_A0Identity(void) { return s_a0_identity; }
+
 void PAGING_InitTLB(void) {
 	if (!paging.tlb.read) {
 		/* One block for all five arrays; pointer-sized arrays first so every
@@ -707,7 +731,7 @@ void PAGING_InitTLB(void) {
 	paging.links.used=0;
 }
 
-void PAGING_ClearTLB(void) {
+static void PAGING_ClearTLBEntries(void) {
 	Bit32u * entries=&paging.links.entries[0];
 	for (;paging.links.used>0;paging.links.used--) {
 		Bitu page=*entries++;
@@ -717,9 +741,24 @@ void PAGING_ClearTLB(void) {
 		paging.tlb.writehandler[page]=&init_page_handler;
 	}
 	paging.links.used=0;
+	if (paging.enabled) {
+		PAGING_RecomputeA0Identity();
+		WIIU_VGA_Fastwrite_Refresh();
+	}
+}
+
+void PAGING_ClearTLB(void) {
+	CPU_Core_Dynrec_JmpCacheFlush(JCFS_CLEARTLB);
+	PAGING_ClearTLBEntries();
+}
+
+void PAGING_ClearTLBKeepJC(void) {
+	CPU_Core_Dynrec_JmpCacheFlush(JCFS_CLEARTLB);
+	PAGING_ClearTLBEntries();
 }
 
 void PAGING_UnlinkPages(Bitu lin_page,Bitu pages) {
+	CPU_Core_Dynrec_JmpCacheFlush(JCFS_UNLINK);
 	for (;pages>0;pages--) {
 		paging.tlb.read[lin_page]=0;
 		paging.tlb.write[lin_page]=0;
@@ -730,6 +769,7 @@ void PAGING_UnlinkPages(Bitu lin_page,Bitu pages) {
 }
 
 void PAGING_MapPage(Bitu lin_page,Bitu phys_page) {
+	CPU_Core_Dynrec_JmpCacheFlush(JCFS_MAPPAGE);
 	if (lin_page<LINK_START) {
 		paging.firstmb[lin_page]=phys_page;
 		paging.tlb.read[lin_page]=0;
@@ -749,7 +789,7 @@ void PAGING_LinkPage(Bitu lin_page,Bitu phys_page) {
 
 	if (paging.links.used>=PAGING_LINKS) {
 		LOG(LOG_PAGING,LOG_NORMAL)("Not enough paging links, resetting cache");
-		PAGING_ClearTLB();
+		PAGING_ClearTLBKeepJC();
 	}
 
 	paging.tlb.phys_page[lin_page]=phys_page;
@@ -771,7 +811,7 @@ void PAGING_LinkPage_ReadOnly(Bitu lin_page,Bitu phys_page) {
 
 	if (paging.links.used>=PAGING_LINKS) {
 		LOG(LOG_PAGING,LOG_NORMAL)("Not enough paging links, resetting cache");
-		PAGING_ClearTLB();
+		PAGING_ClearTLBKeepJC();
 	}
 
 	paging.tlb.phys_page[lin_page]=phys_page;
@@ -784,117 +824,60 @@ void PAGING_LinkPage_ReadOnly(Bitu lin_page,Bitu phys_page) {
 	paging.tlb.writehandler[lin_page]=&init_page_handler_userro;
 }
 
-#else
 
-static INLINE void InitTLBInt(tlb_entry *bank) {
- 	for (Bitu i=0;i<TLB_SIZE;i++) {
-		bank[i].read=0;
-		bank[i].write=0;
-		bank[i].readhandler=&init_page_handler;
-		bank[i].writehandler=&init_page_handler;
- 	}
-}
 
-void PAGING_InitTLBBank(tlb_entry **bank) {
-	*bank = (tlb_entry *)malloc(sizeof(tlb_entry)*TLB_SIZE);
-	if(!*bank) E_Exit("Out of Memory");
-	InitTLBInt(*bank);
-}
-
-void PAGING_InitTLB(void) {
-	InitTLBInt(paging.tlbh);
- 	paging.links.used=0;
-}
-
-void PAGING_ClearTLB(void) {
-	Bit32u * entries=&paging.links.entries[0];
-	for (;paging.links.used>0;paging.links.used--) {
-		Bitu page=*entries++;
-		tlb_entry *entry = get_tlb_entry(page<<12);
-		entry->read=0;
-		entry->write=0;
-		entry->readhandler=&init_page_handler;
-		entry->writehandler=&init_page_handler;
+static bool PAGING_VerifyIdentityMapping(void) {
+	const Bitu total_pages=MEM_TotalPages();
+	if (!total_pages) return false;
+	const Bitu ram_top=total_pages << 12;
+	const Bitu dir_base=paging.base.page << 12;
+	if (dir_base+4096>ram_top) return false;
+	for (Bitu lin_page=0x200;lin_page<total_pages;) {
+		const Bitu d_index=lin_page >> 10;
+		X86PageEntry pde;
+		pde.load=phys_readd(dir_base+d_index*4);
+		if (!pde.block.p) {
+			lin_page=(d_index+1) << 10;
+			continue;
+		}
+		if (do_pse && pde.dirblock.ps) {
+			if (pde.dirblock4mb.base22!=(d_index & 0x3ff)) return false;
+			lin_page=(d_index+1) << 10;
+			continue;
+		}
+		const Bitu table_base=pde.block.base << 12;
+		if (table_base+4096>ram_top) return false;
+		Bitu t_end=0x400;
+		if ((d_index << 10)+t_end>total_pages) t_end=total_pages-(d_index << 10);
+		for (Bitu t=lin_page & 0x3ff;t<t_end;t++) {
+			X86PageEntry pte;
+			pte.load=phys_readd(table_base+t*4);
+			if (!pte.block.p) continue;
+			if (pte.block.base!=(d_index << 10)+t) return false;
+		}
+		lin_page=(d_index+1) << 10;
 	}
-	paging.links.used=0;
+	return true;
 }
 
-void PAGING_UnlinkPages(Bitu lin_page,Bitu pages) {
-	for (;pages>0;pages--) {
-		tlb_entry *entry = get_tlb_entry(lin_page<<12);
-		entry->read=0;
-		entry->write=0;
-		entry->readhandler=&init_page_handler;
-		entry->writehandler=&init_page_handler;
-		lin_page++;
-	}
+bool PAGING_IdentityMapped(void) {
+	if (!paging.enabled) return false;
+	if (paging.identity_cr3==paging.cr3) return paging.identity_mapped;
+	paging.identity_mapped=PAGING_VerifyIdentityMapping();
+	paging.identity_cr3=paging.cr3;
+	return paging.identity_mapped;
 }
-
-void PAGING_MapPage(Bitu lin_page,Bitu phys_page) {
-	if (lin_page<LINK_START) {
-		paging.firstmb[lin_page]=phys_page;
-		paging.tlbh[lin_page].read=0;
-		paging.tlbh[lin_page].write=0;
-		paging.tlbh[lin_page].readhandler=&init_page_handler;
-		paging.tlbh[lin_page].writehandler=&init_page_handler;
-	} else {
-		PAGING_LinkPage(lin_page,phys_page);
-	}
-}
-
-void PAGING_LinkPage(Bitu lin_page,Bitu phys_page) {
-	PageHandler * handler=MEM_GetPageHandler(phys_page);
-	Bitu lin_base=lin_page << 12;
-	if (lin_page>=(TLB_SIZE*(TLB_BANKS+1)) || phys_page>=(TLB_SIZE*(TLB_BANKS+1))) 
-		E_Exit("Illegal page");
-
-	if (paging.links.used>=PAGING_LINKS) {
-		LOG(LOG_PAGING,LOG_NORMAL)("Not enough paging links, resetting cache");
-		PAGING_ClearTLB();
-	}
-
-	tlb_entry *entry = get_tlb_entry(lin_base);
-	entry->phys_page=phys_page;
-	if (handler->flags & PFLAG_READABLE) entry->read=handler->GetHostReadPt(phys_page)-lin_base;
-	else entry->read=0;
-	if (handler->flags & PFLAG_WRITEABLE) entry->write=handler->GetHostWritePt(phys_page)-lin_base;
-	else entry->write=0;
-
- 	paging.links.entries[paging.links.used++]=lin_page;
-	entry->readhandler=handler;
-	entry->writehandler=handler;
-}
-
-void PAGING_LinkPage_ReadOnly(Bitu lin_page,Bitu phys_page) {
-	PageHandler * handler=MEM_GetPageHandler(phys_page);
-	Bitu lin_base=lin_page << 12;
-	if (lin_page>=(TLB_SIZE*(TLB_BANKS+1)) || phys_page>=(TLB_SIZE*(TLB_BANKS+1))) 
-		E_Exit("Illegal page");
-
-	if (paging.links.used>=PAGING_LINKS) {
-		LOG(LOG_PAGING,LOG_NORMAL)("Not enough paging links, resetting cache");
-		PAGING_ClearTLB();
-	}
-
-	tlb_entry *entry = get_tlb_entry(lin_base);
-	entry->phys_page=phys_page;
-	if (handler->flags & PFLAG_READABLE) entry->read=handler->GetHostReadPt(phys_page)-lin_base;
-	else entry->read=0;
-	entry->write=0;
-
- 	paging.links.entries[paging.links.used++]=lin_page;
-	entry->readhandler=handler;
-	entry->writehandler=&init_page_handler_userro;
-}
-
-#endif
-
 
 void PAGING_SetDirBase(Bitu cr3) {
 	paging.cr3=cr3;
 	
 	paging.base.page=cr3 >> 12;
 	paging.base.addr=cr3 & ~4095;
+	if (paging.identity_cr3!=cr3) {
+		paging.identity_cr3=~cr3;
+		paging.identity_mapped=false;
+		WIIU_VGA_Fastwrite_Refresh();
+	}
 //	LOG(LOG_PAGING,LOG_NORMAL)("CR3:%X Base %X",cr3,paging.base.page);
 	if (paging.enabled) {
 		PAGING_ClearTLB();
@@ -910,6 +893,7 @@ void PAGING_Enable(bool enabled) {
 		PAGING_SetDirBase(paging.cr3);
 	}
 	PAGING_ClearTLB();
+	WIIU_VGA_Fastwrite_Refresh();
 }
 
 bool PAGING_Enabled(void) {
@@ -922,6 +906,8 @@ public:
 		/* Setup default Page Directory, force it to update */
 		paging.cr2=0;paging.cr3=0;paging.base.page=0;paging.base.addr=0;	/* a first boot's registers */
 		paging.enabled=false;
+		paging.identity_mapped=false;
+		paging.identity_cr3=0;
 		PAGING_InitTLB();
 		Bitu i;
 		for (i=0;i<LINK_START;i++) {
@@ -933,6 +919,16 @@ public:
 };
 
 static PAGING* test;
+void PAGING_UnlinkPhysAliases(Bitu phys_page,Bitu except_lin_page) {
+	const Bitu used=paging.links.used;
+	for (Bitu i=0;i<used;i++) {
+		const Bitu lp=paging.links.entries[i];
+		if (lp==except_lin_page) continue;
+		if ((PAGING_GetPhysicalPage(lp<<12)>>12)!=phys_page) continue;
+		PAGING_UnlinkPages(lp,1);
+	}
+}
+
 void PAGING_Init(Section * sec) {
 	test = new PAGING(sec);
 }

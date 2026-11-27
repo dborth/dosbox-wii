@@ -203,6 +203,7 @@ typedef struct {
 	Bit8u reg_52;
 	Bit8u reg_55;
 	Bit8u reg_58;
+	Bit8u reg_63;
 	Bit8u reg_6b; // LFB BIOS scratchpad
 	Bit8u ex_hor_overflow;
 	Bit8u ex_ver_overflow;
@@ -542,5 +543,19 @@ extern Bit32u TXT_BG_Table[16];
 extern Bit32u Expand16Table[4][16];
 extern Bit32u Expand16BigTable[0x10000];
 
+typedef struct {
+	Bit8u  ok;
+	Bit8u  emit_ok;
+	Bit8u  pad[2];
+	Bit8u*  linear;
+#if defined(VGA_KEEP_CHANGES)
+	Bit8u*  changemap;
+	Bit8u*  wrmask_p;
+#endif
+	Bit32u* fmm_p;
+	Bit32u* fnmm_p;
+} WIIU_VGA_FW;
+extern WIIU_VGA_FW wiiu_vga_fw;
+void WIIU_VGA_Fastwrite_Refresh(void);
 
 #endif

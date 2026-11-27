@@ -508,7 +508,7 @@ bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,Bitu old_eip) {
 	/* Load the new selectors */
 	if (reg_flags & FLAG_VM) {
 		SegSet16(cs,new_cs);
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		cpu.cpl=3;			//We don't have segment caches so this will do
 	} else {
 		/* Protected mode task */
@@ -530,7 +530,7 @@ bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,Bitu old_eip) {
 			if (cpu.cpl < cs_desc.DPL()) E_Exit("Task CS RPL < DPL");
 doconforming:
 			Segs.phys[cs]=cs_desc.GetBase();
-			cpu.code.big=cs_desc.Big()>0;
+			CPU_SetCodeBig(cs_desc.Big()>0);
 			Segs.val[cs]=new_cs;
 			break;
 		default:
@@ -574,6 +574,7 @@ doexception:
 void CPU_Exception(Bitu which,Bitu error ) {
 //	LOG_MSG("Exception %d error %x",which,error);
 	cpu.exception.error=error;
+	cpu.exception.which=0;
 	CPU_Interrupt(which,CPU_INT_EXCEPTION | ((which>=8) ? CPU_INT_HAS_ERROR : 0),reg_eip);
 }
 
@@ -609,7 +610,7 @@ void CPU_Interrupt(Bitu num,Bitu type,Bitu oldeip) {
 		reg_eip=mem_readw(base+(num << 2));
 		Segs.val[cs]=mem_readw(base+(num << 2)+2);
 		Segs.phys[cs]=Segs.val[cs]<<4;
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		return;
 	} else {
 		/* Protected Mode Interrupt */
@@ -762,7 +763,7 @@ do_interrupt:
 
 				Segs.val[cs]=(gate_sel&0xfffc) | cpu.cpl;
 				Segs.phys[cs]=cs_desc.GetBase();
-				cpu.code.big=cs_desc.Big()>0;
+				CPU_SetCodeBig(cs_desc.Big()>0);
 				reg_eip=gate_off;
 
 				if (!(gate.Type()&1)) {
@@ -807,7 +808,7 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 			SegSet16(cs,CPU_Pop16());
 			CPU_SetFlags(CPU_Pop16(),FMASK_ALL & 0xffff);
 		}
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		DestroyConditionFlags();
 		return;
 	} else {	/* Protected mode IRET */
@@ -842,7 +843,7 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 					/* IOPL can not be modified in v86 mode by IRET */
 					CPU_SetFlags(new_flags,FMASK_NORMAL|FLAG_NT);
 				}
-				cpu.code.big=false;
+				CPU_SetCodeBig(false);
 				DestroyConditionFlags();
 				return;
 			}
@@ -892,7 +893,7 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 				CPU_SetSegGeneral(fs,n_fs);
 				CPU_SetSegGeneral(gs,n_gs);
 				reg_esp=n_esp;
-				cpu.code.big=false;
+				CPU_SetCodeBig(false);
 				SegSet16(cs,n_cs_sel);
 				LOG(LOG_CPU,LOG_NORMAL)("IRET:Back to V86: CS:%X IP %X SS:%X SP %X FLAGS:%X",SegValue(cs),reg_eip,SegValue(ss),reg_esp,reg_flags);	
 				return;
@@ -948,7 +949,7 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 			// commit point
 			reg_esp=tempesp;
 			Segs.phys[cs]=n_cs_desc.GetBase();
-			cpu.code.big=n_cs_desc.Big()>0;
+			CPU_SetCodeBig(n_cs_desc.Big()>0);
 			Segs.val[cs]=n_cs_sel;
 			reg_eip=n_eip;
 
@@ -998,7 +999,7 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 			// commit point
 
 			Segs.phys[cs]=n_cs_desc.GetBase();
-			cpu.code.big=n_cs_desc.Big()>0;
+			CPU_SetCodeBig(n_cs_desc.Big()>0);
 			Segs.val[cs]=n_cs_sel;
 
 			Bitu mask=cpu.cpl ? (FMASK_NORMAL | FLAG_NT) : FMASK_ALL;
@@ -1041,7 +1042,7 @@ void CPU_JMP(bool use32,Bitu selector,Bitu offset,Bitu oldeip) {
 			reg_eip=offset;
 		}
 		SegSet16(cs,selector);
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		return;
 	} else {
 		CPU_CHECK_COND((selector & 0xfffc)==0,
@@ -1078,7 +1079,7 @@ CODE_jmp:
 
 			/* Normal jump to another selector:offset */
 			Segs.phys[cs]=desc.GetBase();
-			cpu.code.big=desc.Big()>0;
+			CPU_SetCodeBig(desc.Big()>0);
 			Segs.val[cs]=(selector & 0xfffc) | cpu.cpl;
 			reg_eip=offset;
 			return;
@@ -1112,7 +1113,7 @@ void CPU_CALL(bool use32,Bitu selector,Bitu offset,Bitu oldeip) {
 			CPU_Push32(oldeip);
 			reg_eip=offset;
 		}
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		SegSet16(cs,selector);
 		return;
 	} else {
@@ -1159,7 +1160,7 @@ call_code:
 				reg_eip=offset;
 			}
 			Segs.phys[cs]=call.GetBase();
-			cpu.code.big=call.Big()>0;
+			CPU_SetCodeBig(call.Big()>0);
 			Segs.val[cs]=(selector & 0xfffc) | cpu.cpl;
 			return;
 		case DESC_386_CALL_GATE: 
@@ -1261,7 +1262,7 @@ call_code:
 						/* Switch to new CS:EIP */
 						Segs.phys[cs]	= n_cs_desc.GetBase();
 						Segs.val[cs]	= (n_cs_sel & 0xfffc) | cpu.cpl;
-						cpu.code.big	= n_cs_desc.Big()>0;
+						CPU_SetCodeBig(n_cs_desc.Big()>0);
 						reg_eip			= n_eip;
 						if (!use32)	reg_eip&=0xffff;
 
@@ -1301,7 +1302,7 @@ call_code:
 					/* Switch to new CS:EIP */
 					Segs.phys[cs]	= n_cs_desc.GetBase();
 					Segs.val[cs]	= (n_cs_sel & 0xfffc) | cpu.cpl;
-					cpu.code.big	= n_cs_desc.Big()>0;
+					CPU_SetCodeBig(n_cs_desc.Big()>0);
 					reg_eip			= n_eip;
 					if (!use32)	reg_eip&=0xffff;
 					break;
@@ -1351,7 +1352,7 @@ void CPU_RET(bool use32,Bitu bytes,Bitu oldeip) {
 		reg_esp+=bytes;
 		SegSet16(cs,new_cs);
 		reg_eip=new_ip;
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		return;
 	} else {
 		Bitu offset,selector;
@@ -1409,7 +1410,7 @@ RET_same_level:
 			}
 
 			Segs.phys[cs]=desc.GetBase();
-			cpu.code.big=desc.Big()>0;
+			CPU_SetCodeBig(desc.Big()>0);
 			Segs.val[cs]=selector;
 			reg_eip=offset;
 			if (cpu.stack.big) {
@@ -1484,7 +1485,7 @@ RET_same_level:
 
 			cpu.cpl = rpl;
 			Segs.phys[cs]=desc.GetBase();
-			cpu.code.big=desc.Big()>0;
+			CPU_SetCodeBig(desc.Big()>0);
 			Segs.val[cs]=(selector&0xfffc) | cpu.cpl;
 			reg_eip=offset;
 
@@ -2267,7 +2268,7 @@ public:
 		CPU_SetFlags(FLAG_IF,FMASK_ALL);		//Enable interrupts
 		cpu.cr0=0xffffffff;
 		CPU_SET_CRX(0,0);						//Initialize
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		cpu.stack.mask=0xffff;
 		cpu.stack.notmask=0xffff0000;
 		cpu.stack.big=false;
