@@ -26,6 +26,12 @@
 /* Define to 1 to enable IPX networking support, requires SDL_net */
 #define C_IPX 0
 
+#ifdef HW_RVL
+#define C_APM 0
+#else
+#define C_APM 1
+#endif
+
 /* Enable some heavy debugging options */
 #define C_HEAVY_DEBUG 0
 

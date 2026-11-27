@@ -641,6 +641,27 @@ static Bitu INT14_Handler(void) {
  * allocated again after a restart, so the old value must not be kept */
 static Bit16u biosConfigSeg=0;
 
+#if C_APM
+static RealPt INT15_apm_pmentry=0;
+static bool apm_realmode_connected=false;
+enum { APMBIOS_CONNECT_REAL=0, APMBIOS_CONNECT_PROT16, APMBIOS_CONNECT_PROT32 };
+static int APMBIOS_connect_mode=APMBIOS_CONNECT_REAL;
+static unsigned int APM_BIOS_minor_version=2;
+static unsigned int APM_BIOS_connected_minor_version=0;
+static bool APM_ResumeNotificationFromStandby=false;
+static bool APM_ResumeNotificationFromSuspend=false;
+static bool APM_inactivity_timer=true;
+
+static unsigned int APMBIOS_connected_already_err(void) {
+	switch (APMBIOS_connect_mode) {
+		case APMBIOS_CONNECT_REAL:	return 0x02;
+		case APMBIOS_CONNECT_PROT16:	return 0x05;
+		case APMBIOS_CONNECT_PROT32:	return 0x07;
+	}
+	return 0x00;
+}
+#endif
+
 static Bitu INT15_Handler(void) {
 	switch (reg_ah) {
 	case 0xC0:	/* Get Configuration*/
@@ -759,6 +780,304 @@ static Bitu INT15_Handler(void) {
 			CALLBACK_SCF(false);
 			break;
 		}
+#if C_APM
+	case 0x53: /* APM BIOS */
+		switch(reg_al) {
+		case 0x00: /* installation check */
+			reg_ah = 1;				/* major */
+			reg_al = APM_BIOS_minor_version;	/* minor */
+			reg_bx = 0x504d;			/* 'PM' */
+			reg_cx = 0x01|0x02;
+			CALLBACK_SCF(false);
+			break;
+		case 0x01: /* connect real mode interface */
+			if(reg_bx != 0x0) {
+				reg_ah = 0x09;	/* unrecognized device ID */
+				CALLBACK_SCF(true);
+				break;
+			}
+			if(!apm_realmode_connected) {
+				CALLBACK_SCF(false);
+				APMBIOS_connect_mode = APMBIOS_CONNECT_REAL;
+				APM_ResumeNotificationFromStandby = false;
+				APM_ResumeNotificationFromSuspend = false;
+				apm_realmode_connected=true;
+			} else {
+				reg_ah = APMBIOS_connected_already_err();
+				CALLBACK_SCF(true);
+			}
+			APM_BIOS_connected_minor_version = 0;
+			break;
+		case 0x02: /* connect 16-bit protected mode interface */
+			if(reg_bx != 0x0) {
+				reg_ah = 0x09;
+				CALLBACK_SCF(true);
+				break;
+			}
+			if(!apm_realmode_connected) {
+				CALLBACK_SCF(false);
+				reg_ax = INT15_apm_pmentry >> 16;
+				reg_bx = INT15_apm_pmentry & 0xFFFF;
+				reg_cx = INT15_apm_pmentry >> 16;
+				reg_si = 0xFFFF;
+				reg_di = 0xFFFF;
+				APMBIOS_connect_mode = APMBIOS_CONNECT_PROT16;
+				APM_ResumeNotificationFromStandby = false;
+				APM_ResumeNotificationFromSuspend = false;
+				apm_realmode_connected=true;
+			} else {
+				reg_ah = APMBIOS_connected_already_err();
+				CALLBACK_SCF(true);
+			}
+			APM_BIOS_connected_minor_version = 0;
+			break;
+		case 0x03: /* connect 32-bit protected mode interface */
+			if(reg_bx != 0x0) {
+				reg_ah = 0x09;
+				CALLBACK_SCF(true);
+				break;
+			}
+			if(!apm_realmode_connected) {
+				CALLBACK_SCF(false);
+				reg_ax = INT15_apm_pmentry >> 16;
+				reg_ebx = INT15_apm_pmentry & 0xFFFF;
+				reg_cx = INT15_apm_pmentry >> 16;
+				reg_dx = INT15_apm_pmentry >> 16;
+				reg_esi = 0xFFFFFFFF;
+				reg_di = 0xFFFF;
+				APMBIOS_connect_mode = APMBIOS_CONNECT_PROT32;
+				APM_ResumeNotificationFromStandby = false;
+				APM_ResumeNotificationFromSuspend = false;
+				apm_realmode_connected=true;
+			} else {
+				reg_ah = APMBIOS_connected_already_err();
+				CALLBACK_SCF(true);
+			}
+			APM_BIOS_connected_minor_version = 0;
+			break;
+		case 0x04:
+			if(reg_bx != 0x0) {
+				reg_ah = 0x09;
+				CALLBACK_SCF(true);
+				break;
+			}
+			if(apm_realmode_connected) {
+				CALLBACK_SCF(false);
+				apm_realmode_connected=false;
+			} else {
+				reg_ah = 0x03;	/* interface not connected */
+				CALLBACK_SCF(true);
+			}
+			APM_BIOS_connected_minor_version = 0;
+			break;
+		case 0x05: /* CPU IDLE */
+			if(!apm_realmode_connected) {
+				reg_ah = 0x03;
+				CALLBACK_SCF(true);
+				break;
+			}
+			if (reg_flags & 0x200) CPU_HLT(reg_eip);
+			break;
+		case 0x06: /* CPU BUSY */
+			if(!apm_realmode_connected) {
+				reg_ah = 0x03;
+				CALLBACK_SCF(true);
+				break;
+			}
+			CALLBACK_SCF(false);
+			break;
+		case 0x07:
+			if(reg_bx != 0x1) {
+				reg_ah = 0x09;
+				CALLBACK_SCF(true);
+				break;
+			}
+			if(!apm_realmode_connected) {
+				reg_ah = 0x03;
+				CALLBACK_SCF(true);
+				break;
+			}
+			switch(reg_cx) {
+			case 0x1: /* standby */
+				reg_ah = 0x00;
+				CALLBACK_SCF(false);
+				APM_ResumeNotificationFromStandby = true;
+				break;
+			case 0x2: /* suspend */
+				reg_ah = 0x00;
+				CALLBACK_SCF(false);
+				APM_ResumeNotificationFromSuspend = true;
+				break;
+			case 0x3: /* power off */
+				throw 1;
+			case 0x4:
+			case 0x5:
+				reg_ah = 0x00;
+				CALLBACK_SCF(false);
+				break;
+			default:
+				reg_ah = 0x0A;
+				CALLBACK_SCF(true);
+				break;
+			}
+			break;
+		case 0x08:
+			if(reg_bx != 0x0 && reg_bx != 0x1) {
+				reg_ah = 0x09;
+				CALLBACK_SCF(true);
+			} else if(!apm_realmode_connected) {
+				reg_ah = 0x03;
+				CALLBACK_SCF(true);
+			} else if(reg_cx==0x0 || reg_cx==0x1) {
+				CALLBACK_SCF(false);
+			} else {
+				reg_ah = 0x0A;
+				CALLBACK_SCF(true);
+			}
+			break;
+		case 0x0a:
+			if (!apm_realmode_connected) {
+				reg_ah = 0x03;
+				CALLBACK_SCF(true);
+				break;
+			}
+			if (reg_bx != 0x0001 && reg_bx != 0x8001) {
+				reg_ah = 0x09;
+				CALLBACK_SCF(true);
+				break;
+			}
+			reg_bh = 0x01;
+			reg_bl = 0xFF;
+			reg_ch = 0x80;
+			reg_cl = 0xFF;
+			reg_dx = 0xFFFF;
+			reg_si = 0;
+			CALLBACK_SCF(false);
+			break;
+		case 0x0b:
+			if (!apm_realmode_connected) {
+				reg_ah = 0x03;
+				CALLBACK_SCF(true);
+				break;
+			}
+			if (APM_ResumeNotificationFromStandby) {
+				reg_ah = 0x00;
+				reg_bx = 0x000B;	/* System Standby Resume Notification */
+				reg_cx = 0x0000;
+				CALLBACK_SCF(false);
+				APM_ResumeNotificationFromStandby = false;
+				break;
+			}
+			if (APM_ResumeNotificationFromSuspend) {
+				reg_ah = 0x00;
+				reg_bx = 0x0003;	/* Normal Resume System Notification */
+				reg_cx = 0x0000;
+				CALLBACK_SCF(false);
+				APM_ResumeNotificationFromSuspend = false;
+				break;
+			}
+			reg_ah = 0x80;
+			CALLBACK_SCF(true);
+			break;
+		case 0x0d:
+			if(reg_bx != 0x0 && reg_bx != 0x1) {
+				reg_ah = 0x09;
+				CALLBACK_SCF(true);
+			} else if(!apm_realmode_connected) {
+				reg_ah = 0x03;
+				CALLBACK_SCF(true);
+			} else if(reg_cx==0x0 || reg_cx==0x1) {
+				CALLBACK_SCF(false);
+			} else {
+				reg_ah = 0x0A;
+				CALLBACK_SCF(true);
+			}
+			break;
+		case 0x0e:
+			if(reg_bx != 0x0) {
+				reg_ah = 0x09;
+				CALLBACK_SCF(true);
+			} else if(!apm_realmode_connected) {
+				reg_ah = 0x03;
+				CALLBACK_SCF(true);
+			} else {
+				reg_ah = reg_ch;
+				reg_al = reg_cl;
+				if(reg_ah != 1) reg_ah = 1;
+				if(reg_al > APM_BIOS_minor_version) reg_al = APM_BIOS_minor_version;
+				APM_BIOS_connected_minor_version = reg_al;
+				CALLBACK_SCF(false);
+			}
+			break;
+		case 0x0f:
+			if(reg_bx != 0x0 && reg_bx != 0x1) {
+				reg_ah = 0x09;
+				CALLBACK_SCF(true);
+			} else if(!apm_realmode_connected) {
+				reg_ah = 0x03;
+				CALLBACK_SCF(true);
+			} else if(reg_cx==0x0 || reg_cx==0x1) {
+				CALLBACK_SCF(false);
+			} else {
+				reg_ah = 0x0A;
+				CALLBACK_SCF(true);
+			}
+			break;
+		case 0x10:
+			if (!apm_realmode_connected) {
+				reg_ah = 0x03;
+				CALLBACK_SCF(true);
+				break;
+			}
+			if (reg_bx != 0) {
+				reg_ah = 0x09;
+				CALLBACK_SCF(true);
+				break;
+			}
+			reg_ah = 0;
+			reg_bl = 0;		/* number of battery units */
+			reg_cx = 0x03;
+			CALLBACK_SCF(false);
+			break;
+		case 0x13: /* enable/disable/query timer based requests */
+			if (!apm_realmode_connected) {
+				reg_ah = 0x03;
+				CALLBACK_SCF(true);
+				break;
+			}
+			if (reg_bx != 0) {
+				reg_ah = 0x09;
+				CALLBACK_SCF(true);
+				break;
+			}
+			if (reg_cx == 0) {
+				APM_inactivity_timer = false;
+				reg_cx = 0;
+				CALLBACK_SCF(false);
+			} else if (reg_cx == 1) {
+				APM_inactivity_timer = true;
+				reg_cx = 1;
+				CALLBACK_SCF(false);
+			} else if (reg_cx == 2) {
+				reg_cx = APM_inactivity_timer ? 1 : 0;
+				CALLBACK_SCF(false);
+			} else {
+				reg_ah = 0x0A;
+				CALLBACK_SCF(true);
+			}
+			break;
+		default:
+			if (!apm_realmode_connected) {
+				reg_ah = 0x03;
+				CALLBACK_SCF(true);
+				break;
+			}
+			reg_ah = 0x0C;	/* function not supported */
+			CALLBACK_SCF(true);
+			break;
+		}
+		break;
+#endif
 	case 0x87:	/* Copy extended memory */
 		{
 			bool enabled = MEM_A20_Enabled();
@@ -1049,6 +1368,25 @@ public:
 		/* INT 15 Misc Calls */
 		callback[4].Install(&INT15_Handler,CB_IRET,"Int 15 Bios");
 		callback[4].Set_RealVec(0x15);
+
+#if C_APM
+		{
+			Bitu cb = CALLBACK_Allocate();
+			INT15_apm_pmentry = CALLBACK_RealPointer(cb);
+			CALLBACK_Setup(cb,INT15_Handler,CB_RETF,"APM BIOS protected mode entry point");
+			PhysPt base = Real2Phys(INT15_apm_pmentry);
+			phys_writeb(base+0x00,0x9C);			/* pushf */
+			phys_writeb(base+0x01,0x55);			/* push bp */
+			phys_writeb(base+0x02,0x55);			/* push bp */
+			phys_writeb(base+0x03,(uint8_t)0xFE);
+			phys_writeb(base+0x04,(uint8_t)0x38);
+			phys_writew(base+0x05,(Bit16u)cb);
+			phys_writeb(base+0x07,0x5D);			/* pop bp */
+			phys_writeb(base+0x08,0x5D);			/* pop bp */
+			phys_writeb(base+0x09,0x9D);			/* popf */
+			phys_writeb(base+0x0A,0xCB);			/* retf */
+		}
+#endif
 
 		/* INT 16 Keyboard handled in another file */
 		BIOS_SetupKeyboard();
