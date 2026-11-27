@@ -81,9 +81,38 @@ public:
 	Bitu flags;
 };
 
+struct GuestPageFaultException {
+	PhysPt lin_addr;
+	Bitu   faultcode;
+	GuestPageFaultException(PhysPt l,Bitu c) : lin_addr(l),faultcode(c) {}
+};
+
+extern bool pf_throw_armed;
+
+Bitu   PAGING_PfQueueDepth(void);
+Bit64u PAGING_PfSteps(void);
+
+void   PAGING_PfUnwindReset(void);
+
+struct PFThrowArm {
+	bool old;
+	PFThrowArm()  : old(pf_throw_armed) { pf_throw_armed=true;  }
+	~PFThrowArm() { pf_throw_armed=old; }
+};
+
+extern Bitu drc_jit_active;
+extern Bitu drc_in_delivery;
+
+struct PFThrowDisarm {
+	bool old;
+	PFThrowDisarm()  : old(pf_throw_armed) { pf_throw_armed=false; drc_in_delivery++; }
+	~PFThrowDisarm() { pf_throw_armed=old; drc_in_delivery--; }
+};
+
 /* Some other functions */
 void PAGING_Enable(bool enabled);
 bool PAGING_Enabled(void);
+bool PAGING_PFResolutionActive(void);
 
 Bitu PAGING_GetDirBase(void);
 void PAGING_SetDirBase(Bitu cr3);

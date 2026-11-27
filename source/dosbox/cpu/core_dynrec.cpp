@@ -285,6 +285,9 @@ run_block:
 			drc_jmp_cache_insert((Bit32u)(SegPhys(cs)+reg_eip), block);
 		// now we're ready to run the dynamic code block
 //		BlockReturn ret=((BlockReturn (*)(void))(block->cache.start))();
+#if defined(__WIIU__)
+		struct DrcJitScope { DrcJitScope(){drc_jit_active++;} ~DrcJitScope(){drc_jit_active--;} } _jit_scope;
+#endif
 		BlockReturn ret=core_dynrec.runcode(block->cache.start);
 
 		switch (ret) {

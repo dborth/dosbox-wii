@@ -55,6 +55,9 @@ extern Bit32s CPU_OldCycleMax;
 extern Bit32s CPU_CyclePercUsed;
 extern Bit32s CPU_CycleLimit;
 extern Bit64s CPU_IODelayRemoved;
+extern int CPU_Exception_Level[0x20];
+void CPU_Exception_Level_Reset();
+extern int CPU_DF_Delivery_In_Progress;
 extern bool CPU_CycleAutoAdjust;
 extern bool CPU_SkipCycleAutoAdjust;
 extern Bitu CPU_AutoDetermineMode;
@@ -171,6 +174,7 @@ void CPU_SetFlags(Bitu word,Bitu mask);
 
 
 #define EXCEPTION_UD			6
+#define EXCEPTION_DF			8
 #define EXCEPTION_TS			10
 #define EXCEPTION_NP			11
 #define EXCEPTION_SS			12

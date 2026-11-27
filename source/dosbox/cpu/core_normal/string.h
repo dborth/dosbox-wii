@@ -59,6 +59,7 @@ static void DoString(STRING_OP type) {
 		}
 	}
 	add_index=cpu.direction;
+	try {
 	if (count) switch (type) {
 	case R_OUTSB:
 		for (;count>0;count--) {
@@ -167,9 +168,9 @@ static void DoString(STRING_OP type) {
 		{
 			Bit8u val2;
 			for (;count>0;) {
-				count--;CPU_Cycles--;
 				val2=LoadMb(di_base+di_index);
 				di_index=(di_index+add_index) & add_mask;
+				count--;CPU_Cycles--;
 				if ((reg_al==val2)!=core.rep_zero) break;
 			}
 			CMPB(reg_al,val2,LoadD,0);
@@ -179,9 +180,9 @@ static void DoString(STRING_OP type) {
 		{
 			add_index<<=1;Bit16u val2;
 			for (;count>0;) {
-				count--;CPU_Cycles--;
 				val2=LoadMw(di_base+di_index);
 				di_index=(di_index+add_index) & add_mask;
+				count--;CPU_Cycles--;
 				if ((reg_ax==val2)!=core.rep_zero) break;
 			}
 			CMPW(reg_ax,val2,LoadD,0);
@@ -191,9 +192,9 @@ static void DoString(STRING_OP type) {
 		{
 			add_index<<=2;Bit32u val2;
 			for (;count>0;) {
-				count--;CPU_Cycles--;
 				val2=LoadMd(di_base+di_index);
 				di_index=(di_index+add_index) & add_mask;
+				count--;CPU_Cycles--;
 				if ((reg_eax==val2)!=core.rep_zero) break;
 			}
 			CMPD(reg_eax,val2,LoadD,0);
@@ -203,11 +204,11 @@ static void DoString(STRING_OP type) {
 		{
 			Bit8u val1,val2;
 			for (;count>0;) {
-				count--;CPU_Cycles--;
 				val1=LoadMb(si_base+si_index);
 				val2=LoadMb(di_base+di_index);
 				si_index=(si_index+add_index) & add_mask;
 				di_index=(di_index+add_index) & add_mask;
+				count--;CPU_Cycles--;
 				if ((val1==val2)!=core.rep_zero) break;
 			}
 			CMPB(val1,val2,LoadD,0);
@@ -217,11 +218,11 @@ static void DoString(STRING_OP type) {
 		{
 			add_index<<=1;Bit16u val1,val2;
 			for (;count>0;) {
-				count--;CPU_Cycles--;
 				val1=LoadMw(si_base+si_index);
 				val2=LoadMw(di_base+di_index);
 				si_index=(si_index+add_index) & add_mask;
 				di_index=(di_index+add_index) & add_mask;
+				count--;CPU_Cycles--;
 				if ((val1==val2)!=core.rep_zero) break;
 			}
 			CMPW(val1,val2,LoadD,0);
@@ -231,11 +232,11 @@ static void DoString(STRING_OP type) {
 		{
 			add_index<<=2;Bit32u val1,val2;
 			for (;count>0;) {
-				count--;CPU_Cycles--;
 				val1=LoadMd(si_base+si_index);
 				val2=LoadMd(di_base+di_index);
 				si_index=(si_index+add_index) & add_mask;
 				di_index=(di_index+add_index) & add_mask;
+				count--;CPU_Cycles--;
 				if ((val1==val2)!=core.rep_zero) break;
 			}
 			CMPD(val1,val2,LoadD,0);
@@ -243,6 +244,20 @@ static void DoString(STRING_OP type) {
 		break;
 	default:
 		LOG(LOG_CPU,LOG_ERROR)("Unhandled string op %d",type);
+	}
+	}
+	catch (GuestPageFaultException &pf) {
+		(void)pf;
+		reg_esi&=(~add_mask);
+		reg_esi|=(si_index & add_mask);
+		reg_edi&=(~add_mask);
+		reg_edi|=(di_index & add_mask);
+		if (TEST_PREFIX_REP) {
+			count+=count_left;
+			reg_ecx&=(~add_mask);
+			reg_ecx|=(count & add_mask);
+		}
+		throw;
 	}
 	/* Clean up after certain amount of instructions */
 	reg_esi&=(~add_mask);

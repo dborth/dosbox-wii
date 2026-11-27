@@ -24,6 +24,7 @@
 #include "dosbox.h"
 #include "mem.h"
 #include "paging.h"
+#include "callback.h"
 #include "regs.h"
 #include "lazyflags.h"
 #include "cpu.h"
@@ -33,6 +34,7 @@
 #include "vga.h"
 
 extern bool do_pse;
+#include "bios_disk.h"
 
 #define LINK_TOTAL		(64*1024)
 
@@ -108,13 +110,33 @@ struct PF_Entry {
 	Bitu eip;
 	Bitu page_addr;
 	Bitu mpl;
+	PhysPt lin_addr;
+	Bit64u resolved_at;
+	Bit64u created_at;
 };
 
-#define PF_QUEUESIZE 16
+#define PF_QUEUESIZE 48
 static struct {
 	Bitu used;
 	PF_Entry entries[PF_QUEUESIZE];
 } pf_queue;
+
+#define PF_RESOLVE_GRACE_STEPS 400000
+
+#define PF_ABANDON_STEPS 1500000
+#define PF_ABANDON_MAX_CYCLES 12
+static unsigned pf_abandon_cycles = 0;
+static PhysPt pf_abandon_lin = 0;
+
+static bool pf_exhausted = false;
+
+static CPU_Decoder * pf_outer_decoder = NULL;
+
+void PAGING_PfUnwindReset(void) {
+	pf_queue.used = 0;
+	pf_exhausted = false;
+	if (pf_outer_decoder) { cpudecoder = pf_outer_decoder; pf_outer_decoder = NULL; }
+}
 
 static PhysPt s_ram_top = 0;
 static INLINE Bit32u PAGING_ReadTableEntry(PhysPt addr) {
@@ -130,7 +152,41 @@ static INLINE void PAGING_WriteTableEntry(PhysPt addr,Bit32u val) {
 #define phys_readd(_A) PAGING_ReadTableEntry(_A)
 #define phys_writed(_A,_V) PAGING_WriteTableEntry(_A,_V)
 
+#define PF_CORE_MAX_STEPS 8000000
+static Bit64u pf_steps = 0;
+
+Bitu   PAGING_PfQueueDepth(void) { return pf_queue.used; }
+Bit64u PAGING_PfSteps(void)      { return pf_steps; }
+
+static void PF_DumpChain(const char * why) {
+	LOG_MSG("PF resolution aborted (%s)", why);
+	for (Bitu i=0;i<pf_queue.used && i<PF_QUEUESIZE;i++)
+		LOG_MSG("PFQ[%u] lin=%08X pte=%08X cs=%04X eip=%08X mpl=%u",
+		        (unsigned)i, (unsigned)pf_queue.entries[i].lin_addr,
+		        (unsigned)pf_queue.entries[i].page_addr,
+		        (unsigned)pf_queue.entries[i].cs,
+		        (unsigned)pf_queue.entries[i].eip,
+		        (unsigned)pf_queue.entries[i].mpl);
+}
+
+static void PF_Exhaust(const char * why) {
+	pf_exhausted=true;
+	PF_DumpChain(why);
+	if (DOSBOX_WarmReboot()) {
+		LOG_MSG("PF triple fault - warm reboot armed (fires after unwind)");
+		return;
+	}
+	LOG_MSG("PF resolution aborted (%s) — no reset possible, continuing degraded", why);
+}
+
 static Bits PageFaultCore(void) {
+	if (GCC_UNLIKELY(pf_exhausted)) {
+		return -1;
+	}
+	if (GCC_UNLIKELY(++pf_steps >= PF_CORE_MAX_STEPS)) {
+		PF_Exhaust("fault handler step bound reached");
+		return -1;
+	}
 	CPU_CycleLeft+=CPU_Cycles;
 	CPU_Cycles=1;
 	Bits ret=CPU_Core_Full_Run();
@@ -141,8 +197,28 @@ static Bits PageFaultCore(void) {
 	if (!pf_queue.used) E_Exit("PF Core without PF");
 	PF_Entry * entry=&pf_queue.entries[pf_queue.used-1];
 	X86PageEntry pentry;
-	pentry.load=phys_readd(entry->page_addr);
-	if (pentry.block.p && entry->cs == SegValue(cs) && entry->eip==reg_eip) {
+	pentry.load=PAGING_ReadTableEntry(entry->page_addr);
+	if (pentry.block.p) {
+		if (!entry->resolved_at) entry->resolved_at = pf_steps;
+		if (entry->cs == SegValue(cs) && entry->eip==reg_eip) {
+			cpu.mpl=entry->mpl;
+			return -1;
+		}
+		if (pf_steps - entry->resolved_at >= PF_RESOLVE_GRACE_STEPS) {
+			LOG(LOG_PAGING,LOG_NORMAL)("PF entry resolved but context abandoned — pop after grace");
+			cpu.mpl=entry->mpl;
+			return -1;
+		}
+	}
+	else if (pf_steps - entry->created_at >= PF_ABANDON_STEPS) {
+		if (entry->lin_addr == pf_abandon_lin) pf_abandon_cycles++;
+		else { pf_abandon_lin = entry->lin_addr; pf_abandon_cycles = 1; }
+		if (pf_abandon_cycles >= PF_ABANDON_MAX_CYCLES) {
+			PF_Exhaust("abandoned fault context (cycles)");
+			return -1;
+		}
+		LOG(LOG_PAGING,LOG_NORMAL)("PF abandoned-context grace pop lin=%X cs=%X eip=%X cycle %u",
+			entry->lin_addr,entry->cs,entry->eip,pf_abandon_cycles);
 		cpu.mpl=entry->mpl;
 		return -1;
 	}
@@ -155,6 +231,11 @@ Bitu DEBUG_EnableDebugger(void);
 bool first=false;
 
 void PAGING_PageFault(PhysPt lin_addr,Bitu page_addr,Bitu faultcode) {
+	struct PFJitScopeClear {
+		Bitu old;
+		PFJitScopeClear()  : old(drc_jit_active) { drc_jit_active=0; }
+		~PFJitScopeClear() { drc_jit_active=old; }
+	} _jit_scope_clear;
 	/* Save the state of the cpu cores */
 	LazyFlags old_lflags;
 	memcpy(&old_lflags,&lflags,sizeof(LazyFlags));
@@ -162,6 +243,13 @@ void PAGING_PageFault(PhysPt lin_addr,Bitu page_addr,Bitu faultcode) {
 	old_cpudecoder=cpudecoder;
 	cpudecoder=&PageFaultCore;
 	paging.cr2=lin_addr;
+	if (!pf_queue.used) { pf_steps=0; pf_outer_decoder=old_cpudecoder; }
+	if (GCC_UNLIKELY(pf_queue.used >= PF_QUEUESIZE)) {
+		cpudecoder=old_cpudecoder;
+		memcpy(&lflags,&old_lflags,sizeof(LazyFlags));
+		PF_Exhaust("nested fault queue full");
+		return;
+	}
 	PF_Entry * entry=&pf_queue.entries[pf_queue.used++];
 	LOG(LOG_PAGING,LOG_NORMAL)("PageFault at %X type [%x] queue %d",lin_addr,faultcode,pf_queue.used);
 //	LOG_MSG("EAX:%04X ECX:%04X EDX:%04X EBX:%04X",reg_eax,reg_ecx,reg_edx,reg_ebx);
@@ -170,13 +258,26 @@ void PAGING_PageFault(PhysPt lin_addr,Bitu page_addr,Bitu faultcode) {
 	entry->eip=reg_eip;
 	entry->page_addr=page_addr;
 	entry->mpl=cpu.mpl;
+	entry->lin_addr=lin_addr;
+	entry->resolved_at=0;
+	entry->created_at=pf_steps;
 	cpu.mpl=3;
 
 	CPU_Exception(EXCEPTION_PF,faultcode);
 #if C_DEBUG
 //	DEBUG_EnableDebugger();
 #endif
-	DOSBOX_RunMachine();
+	for (;;) {
+		Bits ret=PageFaultCore();
+		if (ret<0) break;
+		if (ret>0) {
+			if (ret>=CB_MAX) break;
+			cpudecoder=old_cpudecoder;
+			Bitu cbret=(*CallBack_Handlers[ret])();
+			cpudecoder=&PageFaultCore;
+			if (cbret) break;
+		}
+	}
 	pf_queue.used--;
 	LOG(LOG_PAGING,LOG_NORMAL)("Left PageFault for %x queue %d",lin_addr,pf_queue.used);
 	memcpy(&lflags,&old_lflags,sizeof(LazyFlags));
@@ -195,37 +296,91 @@ static INLINE void InitPageUpdateLink(Bitu relink,PhysPt addr) {
 	if (relink>1) PAGING_LinkPage_ReadOnly(addr>>12,relink);
 }
 
+bool pf_throw_armed=false;
+Bitu drc_jit_active=0;
+Bitu drc_in_delivery=0;
+
+static INLINE void RaisePageFault(PhysPt lin_addr,PhysPt page_addr,Bitu faultcode) {
+	if (GCC_UNLIKELY(CPU_DF_Delivery_In_Progress)) {
+		DOSBOX_WarmReboot();
+		paging.cr2=lin_addr;
+		cpu.exception.which=EXCEPTION_PF;
+		cpu.exception.error=faultcode;
+#if defined(__WIIU__)
+		if (GCC_UNLIKELY(drc_jit_active)) { pf_exhausted=1; return; }
+#endif
+		throw GuestPageFaultException(lin_addr,faultcode);
+	}
+	bool on_decode_thread = pf_throw_armed;
+	if (GCC_UNLIKELY(on_decode_thread)) {
+		paging.cr2=lin_addr;
+		cpu.exception.which=EXCEPTION_PF;
+		cpu.exception.error=faultcode;
+		throw GuestPageFaultException(lin_addr,faultcode);
+	}
+	PAGING_PageFault(lin_addr,page_addr,faultcode);
+}
+
 static INLINE void InitPageCheckPresence(PhysPt lin_addr,bool writing,X86PageEntry& table,X86PageEntry& entry) {
 	Bitu lin_page=lin_addr >> 12;
 	Bitu d_index=lin_page >> 10;
 	Bitu t_index=lin_page & 0x3ff;
 	Bitu table_addr=(paging.base.page<<12)+d_index*4;
-	table.load=phys_readd(table_addr);
+	table.load=PAGING_ReadTableEntry(table_addr);
+	if (GCC_UNLIKELY(pf_exhausted)) {
+		table.load = (((Bitu)MEM_TotalPages()-1u)<<12) | 0x07u;
+		entry.load = (((Bitu)MEM_TotalPages()-1u)<<12) | 0x07u;
+		return;
+	}
 	if (!table.block.p) {
 		LOG(LOG_PAGING,LOG_NORMAL)("NP Table");
-		PAGING_PageFault(lin_addr,table_addr,
-			(writing?0x02:0x00) | (((cpu.cpl&cpu.mpl)==0)?0x00:0x04));
-		table.load=phys_readd(table_addr);
-		if (GCC_UNLIKELY(!table.block.p))
+		for (int pfr=0; pfr<16 && !table.block.p; pfr++) {
+			RaisePageFault(lin_addr,table_addr,
+				(writing?0x02:0x00) | (((cpu.cpl&cpu.mpl)==0)?0x00:0x04));
+			table.load=PAGING_ReadTableEntry(table_addr);
+		}
+		if (GCC_UNLIKELY(!table.block.p)) {
+			if (GCC_UNLIKELY(pf_exhausted)) {
+				table.load = (((Bitu)MEM_TotalPages()-1u)<<12) | 0x07u;
+				entry.load = (((Bitu)MEM_TotalPages()-1u)<<12) | 0x07u;
+				return;
+			}
 			E_Exit("Pagefault didn't correct table");
+		}
 	}
 	if (do_pse && table.dirblock.ps) {
 		entry.load=table.load;
 		entry.block.base=(Bitu)table.dirblock4mb.getBase(lin_page);
 		return;
 	}
+	if (do_pse && table.dirblock.ps) {
+		/* 4MB PSE page - no PTE. Synthesize entry from the PDE so the
+		 * shared perm/a/d checks and base resolution work unchanged. */
+		entry.load=table.load;
+		entry.block.base=(Bitu)table.dirblock4mb.getBase(lin_page);
+		return;
+	}
 	Bitu entry_addr=(table.block.base<<12)+t_index*4;
-	entry.load=phys_readd(entry_addr);
+	entry.load=PAGING_ReadTableEntry(entry_addr);
 	if (!entry.block.p) {
 //		LOG(LOG_PAGING,LOG_NORMAL)("NP Page");
-		PAGING_PageFault(lin_addr,entry_addr,
-			(writing?0x02:0x00) | (((cpu.cpl&cpu.mpl)==0)?0x00:0x04));
-		entry.load=phys_readd(entry_addr);
-		if (GCC_UNLIKELY(!entry.block.p))
-			E_Exit("Pagefault didn't correct page");
+		for (int pfr=0; pfr<16 && !entry.block.p; pfr++) {
+			RaisePageFault(lin_addr,entry_addr,
+				(writing?0x02:0x00) | (((cpu.cpl&cpu.mpl)==0)?0x00:0x04));
+			entry.load=PAGING_ReadTableEntry(entry_addr);
+		}
+		if (GCC_UNLIKELY(!entry.block.p)) {
+			if (GCC_UNLIKELY(pf_exhausted)) {
+				entry.load = (((Bitu)MEM_TotalPages()-1u)<<12) | 0x07u;
+			} else {
+				E_Exit("Pagefault didn't correct page");
+			}
+		}
 	}
 }
 
+/* Write entry a/d back - under PSE there is no PTE slot, so the bits
+ * fold into the PDE (same bit positions on dirblock4mb). */
 static INLINE void InitPage_WriteEntryBits(Bitu lin_page,X86PageEntry& table,X86PageEntry& entry) {
 	if (do_pse && table.dirblock.ps) {
 		table.dirblock4mb.a=entry.block.a;
@@ -241,7 +396,7 @@ static INLINE bool InitPageCheckPresence_CheckOnly(PhysPt lin_addr,bool writing,
 	Bitu d_index=lin_page >> 10;
 	Bitu t_index=lin_page & 0x3ff;
 	Bitu table_addr=(paging.base.page<<12)+d_index*4;
-	table.load=phys_readd(table_addr);
+	table.load=PAGING_ReadTableEntry(table_addr);
 	if (!table.block.p) {
 		paging.cr2=lin_addr;
 		cpu.exception.which=EXCEPTION_PF;
@@ -254,7 +409,7 @@ static INLINE bool InitPageCheckPresence_CheckOnly(PhysPt lin_addr,bool writing,
 		return true;
 	}
 	Bitu entry_addr=(table.block.base<<12)+t_index*4;
-	entry.load=phys_readd(entry_addr);
+	entry.load=PAGING_ReadTableEntry(entry_addr);
 	if (!entry.block.p) {
 		paging.cr2=lin_addr;
 		cpu.exception.which=EXCEPTION_PF;
@@ -408,13 +563,13 @@ public:
 			if (priv_check==3) {
 				LOG(LOG_PAGING,LOG_NORMAL)("Page access denied: cpl=%i, %x:%x:%x:%x",
 					cpu.cpl,entry.block.us,table.block.us,entry.block.wr,table.block.wr);
-				PAGING_PageFault(lin_addr,(table.block.base<<12)+(lin_page & 0x3ff)*4,0x05 | (writing?0x02:0x00));
+				RaisePageFault(lin_addr,(table.block.base<<12)+(lin_page & 0x3ff)*4,0x05 | (writing?0x02:0x00));
 				priv_check=0;
 			}
 
 			if (!table.block.a) {
 				table.block.a=1;		// set page table accessed
-				phys_writed((paging.base.page<<12)+(lin_page >> 10)*4,table.load);
+				PAGING_WriteTableEntry((paging.base.page<<12)+(lin_page >> 10)*4,table.load);
 			}
 			if ((!entry.block.a) || (!entry.block.d)) {
 				entry.block.a=1;		// set page accessed
@@ -427,7 +582,8 @@ public:
 			}
 
 			phys_page=entry.block.base;
-			
+
+
 			// now see how the page should be linked best, if we need to catch privilege
 			// checks later on it should be linked as read-only page
 			if (priv_check==0) {
@@ -493,7 +649,7 @@ public:
 
 			if (!table.block.a) {
 				table.block.a=1;		//Set access
-				phys_writed((paging.base.page<<12)+(lin_page >> 10)*4,table.load);
+				PAGING_WriteTableEntry((paging.base.page<<12)+(lin_page >> 10)*4,table.load);
 			}
 			if (!entry.block.a) {
 				entry.block.a=1;					//Set access
@@ -571,11 +727,11 @@ public:
 
 			LOG(LOG_PAGING,LOG_NORMAL)("Page access denied: cpl=%i, %x:%x:%x:%x",
 				cpu.cpl,entry.block.us,table.block.us,entry.block.wr,table.block.wr);
-			PAGING_PageFault(lin_addr,(table.block.base<<12)+(lin_page & 0x3ff)*4,0x07);
+			RaisePageFault(lin_addr,(table.block.base<<12)+(lin_page & 0x3ff)*4,0x07);
 
 			if (!table.block.a) {
 				table.block.a=1;		//Set access
-				phys_writed((paging.base.page<<12)+(lin_page >> 10)*4,table.load);
+				PAGING_WriteTableEntry((paging.base.page<<12)+(lin_page >> 10)*4,table.load);
 			}
 			if ((!entry.block.a) || (!entry.block.d)) {
 				entry.block.a=1;	//Set access
@@ -626,7 +782,7 @@ public:
 
 			if (!table.block.a) {
 				table.block.a=1;		//Set access
-				phys_writed((paging.base.page<<12)+(lin_page >> 10)*4,table.load);
+				PAGING_WriteTableEntry((paging.base.page<<12)+(lin_page >> 10)*4,table.load);
 			}
 			if (!entry.block.a) {
 				entry.block.a=1;	//Set access
@@ -647,14 +803,14 @@ bool PAGING_MakePhysPage(Bitu & page) {
 		Bitu d_index=page >> 10;
 		Bitu t_index=page & 0x3ff;
 		X86PageEntry table;
-		table.load=phys_readd((paging.base.page<<12)+d_index*4);
+		table.load=PAGING_ReadTableEntry((paging.base.page<<12)+d_index*4);
 		if (!table.block.p) return false;
 		if (do_pse && table.dirblock.ps) {
 			page=(Bitu)table.dirblock4mb.getBase(page);
 			return true;
 		}
 		X86PageEntry entry;
-		entry.load=phys_readd((table.block.base<<12)+t_index*4);
+		entry.load=PAGING_ReadTableEntry((table.block.base<<12)+t_index*4);
 		if (!entry.block.p) return false;
 		page=entry.block.base;
 	} else {
@@ -888,6 +1044,8 @@ void PAGING_Enable(bool enabled) {
 	/* If paging is disabled, we work from a default paging table */
 	if (paging.enabled==enabled) return;
 	paging.enabled=enabled;
+	if (!pf_queue.used) pf_exhausted=false;
+	CPU_Core_Dynrec_JmpCacheFlush(JCFS_ENABLE);
 	if (enabled) {
 //		LOG(LOG_PAGING,LOG_NORMAL)("Enabled");
 		PAGING_SetDirBase(paging.cr3);
@@ -914,6 +1072,7 @@ public:
 			paging.firstmb[i]=i;
 		}
 		pf_queue.used=0;
+		pf_exhausted=false;
 	}
 	~PAGING(){}
 };

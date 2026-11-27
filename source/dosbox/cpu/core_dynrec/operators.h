@@ -17,9 +17,15 @@
  */
 
 
+#if defined(__WIIU__)
+#define DRC_PF_TRY        { PFThrowArm _drc_pf_arm; try {
+#define DRC_PF_CATCH_(v)  } catch (const GuestPageFaultException&) { return (v); } }
+#define DRC_PF_CATCH_V    } catch (const GuestPageFaultException&) { return; } }
+#else
 #define DRC_PF_TRY
 #define DRC_PF_CATCH_(v)
 #define DRC_PF_CATCH_V
+#endif
 
 static Bit8u DRC_CALL_CONV dynrec_add_byte(Bit8u op1,Bit8u op2) DRC_FC;
 static Bit8u DRC_CALL_CONV dynrec_add_byte(Bit8u op1,Bit8u op2) {
@@ -2949,6 +2955,58 @@ static Bit32u DRC_CALL_CONV dynrec_pop_dword(void) {
 	reg_esp=(reg_esp&cpu.stack.notmask)|((reg_esp+4)&cpu.stack.mask);
 	return val;
 }
+
+
+#if defined(__WIIU__)
+#define DRC_PF_THUNK_TRY   { PFThrowArm _drc_pf_arm; try {
+#define DRC_PF_THUNK_CATCH } catch (const GuestPageFaultException&) { return 1; } }
+
+#define DRC_PF_THUNK0(name) \
+static Bitu DRC_CALL_CONV drc_##name(void) DRC_FC; \
+static Bitu DRC_CALL_CONV drc_##name(void) { \
+	DRC_PF_THUNK_TRY name(); DRC_PF_THUNK_CATCH return 0; }
+#define DRC_PF_THUNK1(name,t1) \
+static Bitu DRC_CALL_CONV drc_##name(t1 a1) DRC_FC; \
+static Bitu DRC_CALL_CONV drc_##name(t1 a1) { \
+	DRC_PF_THUNK_TRY name(a1); DRC_PF_THUNK_CATCH return 0; }
+#define DRC_PF_THUNK2(name,t1,t2) \
+static Bitu DRC_CALL_CONV drc_##name(t1 a1,t2 a2) DRC_FC; \
+static Bitu DRC_CALL_CONV drc_##name(t1 a1,t2 a2) { \
+	DRC_PF_THUNK_TRY name(a1,a2); DRC_PF_THUNK_CATCH return 0; }
+#define DRC_PF_THUNK3(name,t1,t2,t3) \
+static Bitu DRC_CALL_CONV drc_##name(t1 a1,t2 a2,t3 a3) DRC_FC; \
+static Bitu DRC_CALL_CONV drc_##name(t1 a1,t2 a2,t3 a3) { \
+	DRC_PF_THUNK_TRY name(a1,a2,a3); DRC_PF_THUNK_CATCH return 0; }
+#define DRC_PF_THUNK4(name,t1,t2,t3,t4) \
+static Bitu DRC_CALL_CONV drc_##name(t1 a1,t2 a2,t3 a3,t4 a4) DRC_FC; \
+static Bitu DRC_CALL_CONV drc_##name(t1 a1,t2 a2,t3 a3,t4 a4) { \
+	DRC_PF_THUNK_TRY name(a1,a2,a3,a4); DRC_PF_THUNK_CATCH return 0; }
+
+DRC_PF_THUNK2(CPU_IRET,Bitu,Bitu)
+DRC_PF_THUNK3(CPU_Interrupt,Bitu,Bitu,Bitu)
+DRC_PF_THUNK4(CPU_CALL,Bitu,Bitu,Bitu,Bitu)
+DRC_PF_THUNK4(CPU_JMP,Bitu,Bitu,Bitu,Bitu)
+DRC_PF_THUNK3(CPU_RET,Bitu,Bitu,Bitu)
+DRC_PF_THUNK3(CPU_ENTER,Bitu,Bitu,Bitu)
+
+static Bitu DRC_CALL_CONV drc_CPU_PopSeg(SegNames seg,Bitu use32) DRC_FC;
+static Bitu DRC_CALL_CONV drc_CPU_PopSeg(SegNames seg,Bitu use32) {
+	Bitu res;
+	DRC_PF_TRY
+	res=CPU_PopSeg(seg,use32!=0)?1u:0u;
+	DRC_PF_CATCH_(1)
+	return res;
+}
+
+#define CPU_IRET      drc_CPU_IRET
+#define CPU_Interrupt drc_CPU_Interrupt
+#define CPU_CALL      drc_CPU_CALL
+#define CPU_JMP       drc_CPU_JMP
+#define CPU_RET       drc_CPU_RET
+#define CPU_ENTER     drc_CPU_ENTER
+#define CPU_PopSeg    drc_CPU_PopSeg
+#endif
+
 
 #if defined(__WIIU__)
 static bool a206_rebuildable(Bitu ftype) {

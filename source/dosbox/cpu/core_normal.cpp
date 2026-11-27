@@ -17,6 +17,7 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 
 #include "dosbox.h"
 #include "mem.h"
@@ -138,9 +139,23 @@ static INLINE Bit32u Fetchd() {
 
 #define EALookupTable (core.ea_table)
 
+
 Bits CPU_Core_Normal_Run(void) {
+	PFThrowArm pf_arm;
 	while (CPU_Cycles-->0) {
 		LOADIP;
+		const Bitu insn_eip=reg_eip;
+		const Bit32u insn_esp=reg_esp;
+		const Bitu insn_flags=reg_flags;
+		const Bitu insn_cpl=cpu.cpl;
+		const bool insn_sbig=cpu.stack.big;
+		const Bitu insn_smask=cpu.stack.mask, insn_snot=cpu.stack.notmask;
+		Bit16u insn_sval[8]; PhysPt insn_sphys[8];
+		const bool insn_segsnap = paging.enabled;
+		if (insn_segsnap) {
+			memcpy(insn_sval,Segs.val,sizeof insn_sval);
+			memcpy(insn_sphys,Segs.phys,sizeof insn_sphys);
+		}
 		core.opcode_index=cpu.code.big*0x200;
 		core.prefixes=cpu.code.big;
 		core.ea_table=&EATable[cpu.code.big*256];
@@ -156,6 +171,7 @@ Bits CPU_Core_Normal_Run(void) {
 #endif
 		cycle_count++;
 #endif
+		try {
 restart_opcode:
 		switch (core.opcode_index+Fetchb()) {
 		#include "core_normal/prefix_none.h"
@@ -178,6 +194,21 @@ restart_opcode:
 			}
 #endif
 			CPU_Exception(6,0);
+			continue;
+		}
+		} catch (const GuestPageFaultException & pf) {
+			reg_eip=insn_eip;
+			reg_esp=insn_esp;
+			reg_flags=insn_flags;
+			cpu.cpl=insn_cpl;
+			cpu.stack.big=insn_sbig;
+			cpu.stack.mask=insn_smask;
+			cpu.stack.notmask=insn_snot;
+			if (insn_segsnap) {
+				memcpy(Segs.val,insn_sval,sizeof insn_sval);
+				memcpy(Segs.phys,insn_sphys,sizeof insn_sphys);
+			}
+			CPU_Exception(EXCEPTION_PF,pf.faultcode);
 			continue;
 		}
 		SAVEIP;

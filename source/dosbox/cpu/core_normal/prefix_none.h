@@ -216,14 +216,32 @@
 		reg_di=Pop_16();break;
 	CASE_W(0x60)												/* PUSHA */
 		{
-			Bit16u old_sp=reg_sp;
-			Push_16(reg_ax);Push_16(reg_cx);Push_16(reg_dx);Push_16(reg_bx);
-			Push_16(old_sp);Push_16(reg_bp);Push_16(reg_si);Push_16(reg_di);
+			uint32_t old_esp = reg_esp;
+			try {
+				Bit16u old_sp=reg_sp;
+				Push_16(reg_ax);Push_16(reg_cx);Push_16(reg_dx);Push_16(reg_bx);
+				Push_16(old_sp);Push_16(reg_bp);Push_16(reg_si);Push_16(reg_di);
+			}
+			catch (GuestPageFaultException &pf) {
+				(void)pf;
+				reg_esp = old_esp;
+				throw;
+			}
 		}
 		break;
 	CASE_W(0x61)												/* POPA */
-		reg_di=Pop_16();reg_si=Pop_16();reg_bp=Pop_16();Pop_16();//Don't save SP
-		reg_bx=Pop_16();reg_dx=Pop_16();reg_cx=Pop_16();reg_ax=Pop_16();
+		{
+			uint32_t old_esp = reg_esp;
+			try {
+				reg_di=Pop_16();reg_si=Pop_16();reg_bp=Pop_16();Pop_16();//Don't save SP
+				reg_bx=Pop_16();reg_dx=Pop_16();reg_cx=Pop_16();reg_ax=Pop_16();
+			}
+			catch (GuestPageFaultException &pf) {
+				(void)pf;
+				reg_esp = old_esp;
+				throw;
+			}
+		}
 		break;
 	CASE_W(0x62)												/* BOUND */
 		{
@@ -523,10 +541,18 @@
 		}							
 	CASE_W(0x8f)												/* POP Ew */
 		{
-			Bit16u val=Pop_16();
-			GetRM;
-			if (rm >= 0xc0 ) {GetEArw;*earw=val;}
-			else {GetEAa;SaveMw(eaa,val);}
+			uint32_t old_esp = reg_esp;
+			try {
+				Bit16u val=Pop_16();
+				GetRM;
+				if (rm >= 0xc0 ) {GetEArw;*earw=val;}
+				else {GetEAa;SaveMw(eaa,val);}
+			}
+			catch (GuestPageFaultException &pf) {
+				(void)pf;
+				reg_esp = old_esp;
+				throw;
+			}
 			break;
 		}
 	CASE_B(0x90)												/* NOP */
@@ -679,9 +705,20 @@
 	CASE_W(0xc1)												/* GRP2 Ew,Ib */
 		GRP2W(Fetchb());break;
 	CASE_W(0xc2)												/* RETN Iw */
-		reg_eip=Pop_16();
-		reg_esp+=Fetchw();
-		continue;
+		{
+			uint32_t old_esp = reg_esp;
+			try {
+				uint32_t new_eip = Pop_16();
+				reg_esp += Fetchw();
+				reg_eip = new_eip;
+			}
+			catch (GuestPageFaultException &pf) {
+				(void)pf;
+				reg_esp = old_esp; /* restore stack pointer */
+				throw;
+			}
+			continue;
+		}
 	CASE_W(0xc3)												/* RETN */
 		reg_eip=Pop_16();
 		continue;
@@ -725,10 +762,20 @@
 		}
 		break;
 	CASE_W(0xc9)												/* LEAVE */
-		reg_esp&=cpu.stack.notmask;
-		reg_esp|=(reg_ebp&cpu.stack.mask);
-		reg_bp=Pop_16();
-		break;
+		{
+			uint32_t old_esp = reg_esp;
+			reg_esp&=cpu.stack.notmask;
+			reg_esp|=(reg_ebp&cpu.stack.mask);
+			try {
+				reg_bp=Pop_16();
+			}
+			catch (GuestPageFaultException &pf) {
+				(void)pf;
+				reg_esp = old_esp;
+				throw;
+			}
+			break;
+		}
 	CASE_W(0xca)												/* RETF Iw */
 		{
 			Bitu words=Fetchw();
@@ -899,8 +946,8 @@
 	CASE_W(0xe8)												/* CALL Jw */
 		{ 
 			Bit16u addip=Fetchws();
+			Push_16(GETIP);
 			SAVEIP;
-			Push_16(reg_eip);
 			reg_eip=(Bit16u)(reg_eip+addip);
 			continue;
 		}
@@ -1118,10 +1165,14 @@
 				RMEw(DECW);
 				break;		
 			case 0x02:										/* CALL Ev */
-				if (rm >= 0xc0 ) {GetEArw;reg_eip=*earw;}
-				else {GetEAa;reg_eip=LoadMw(eaa);}
-				Push_16(GETIP);
-				continue;
+				{
+					Bit16u target;
+					if (rm >= 0xc0 ) {GetEArw;target=*earw;}
+					else {GetEAa;target=LoadMw(eaa);}
+					Push_16(GETIP);
+					reg_eip=target;
+					continue;
+				}
 			case 0x03:										/* CALL Ep */
 				{
 					if (rm >= 0xc0) goto illegal_opcode;

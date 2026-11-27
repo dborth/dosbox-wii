@@ -2087,7 +2087,11 @@ static void dyn_leave(void) {
 }
 
 
+#if defined(__WIIU__)
+#define DRC_PF_CATCH_RESTORE_ESP(old) } catch (const GuestPageFaultException&) { reg_esp=(old); return; } }
+#else
 #define DRC_PF_CATCH_RESTORE_ESP(old)
+#endif
 
 static void dynrec_pusha_word(void) {
 	Bit16u old_sp=reg_sp;

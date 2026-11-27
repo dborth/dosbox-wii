@@ -882,8 +882,15 @@ static void dyn_check_exception(HostReg reg) {
 	used_save_info_dynrec++;
 }
 
+#if defined(__WIIU__)
+#define DRC_EMIT_RETCHECK()	dyn_check_exception(FC_RETOP)
+#define DRC_EMIT_PF_CHECK()	do { \
+	gen_mov_word_to_reg(FC_OP2,&cpu.exception.which,true); \
+	dyn_check_exception(FC_OP2); } while(0)
+#else
 #define DRC_EMIT_RETCHECK()	do{}while(0)
 #define DRC_EMIT_PF_CHECK()	do{}while(0)
+#endif
 
 #define DRC_CC_NEXT 0
 #define DRC_CC_END  1

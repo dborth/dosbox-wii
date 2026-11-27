@@ -21,6 +21,7 @@
 #include "callback.h"
 #include "bios.h"
 #include "bios_disk.h"
+#include "paging.h"
 #include "regs.h"
 #include "mem.h"
 #include "dos_inc.h" /* for Drives[] */
@@ -808,11 +809,17 @@ void BIOS_SaveBootState(Bit8u drive_index) {
 }
 
 static void WarmRebootReset(Bitu /*val*/) {
+	if (PAGING_PfQueueDepth() > 0) {
+		PIC_AddEvent(WarmRebootReset,0.001f,0);
+		return;
+	}
 	imageDisk * dsk=imageDiskList[booted_drive];
 	if (!dsk || !dsk->active) return;
 	Bit8u bootarea[512];
 	if (dsk->Read_Sector(0,0,1,bootarea)!=0) return;
 
+	PAGING_PfUnwindReset();
+	CPU_Exception_Level_Reset();
 	CPU_LTR(0);
 	CPU_LLDT(0);
 	CPU_LGDT(0xffff,0);
