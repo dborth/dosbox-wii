@@ -24,6 +24,11 @@
 #include "render.h"
 #include "../gui/render_scalers.h"
 #include "vga.h"
+#include "vga_dirty.h"
+#include "paging.h"
+#if defined(__WIIU__)
+static void vd_frame_end(void);
+#endif
 #include "pic.h"
 
 //#undef C_DEBUG
@@ -685,7 +690,12 @@ static void VGA_DrawSingleLine(Bitu /*blah*/) {
 	if (vga.draw.split_line==vga.draw.lines_done) VGA_ProcessSplit();
 	if (vga.draw.lines_done < vga.draw.lines_total) {
 		PIC_AddEvent(VGA_DrawSingleLine,(float)vga.draw.delay.htotal);
-	} else RENDER_EndUpdate(false);
+	} else {
+		RENDER_EndUpdate(false);
+#if defined(__WIIU__)
+		vd_frame_end();
+#endif
+	}
 }
 
 static void VGA_DrawEGASingleLine(Bitu /*blah*/) {
@@ -708,13 +718,109 @@ static void VGA_DrawEGASingleLine(Bitu /*blah*/) {
 	if (vga.draw.split_line==vga.draw.lines_done) VGA_ProcessSplit();
 	if (vga.draw.lines_done < vga.draw.lines_total) {
 		PIC_AddEvent(VGA_DrawEGASingleLine,(float)vga.draw.delay.htotal);
-	} else RENDER_EndUpdate(false);
+	} else {
+		RENDER_EndUpdate(false);
+#if defined(__WIIU__)
+		vd_frame_end();
+#endif
+	}
 }
+
+#if defined(__WIIU__)
+static bool vd_frame_skip = false;
+static struct {
+	bool valid;
+	Bitu address, address_add, line_length, lines_total, alt, split, mode, width, base;
+} vd_key;
+static Bitu vd_cur_y0 = ~(Bitu)0, vd_cur_y1 = 0;
+static Bitu vd_prev_y0 = ~(Bitu)0, vd_prev_y1 = 0;
+static Bitu vd_bpp_shift = 0;
+
+static INLINE bool vd_hwc_active(void) {
+	return svga.hardware_cursor_active && svga.hardware_cursor_active();
+}
+static INLINE void vd_rows_add(Bitu &y0, Bitu &y1) {
+	if (!vd_hwc_active()) return;
+	const Bitu a = vga.s3.hgc.originy, b = vga.s3.hgc.originy + 63;
+	if (y0 > y1) { y0 = a; y1 = b; return; }
+	if (a < y0) y0 = a;
+	if (b > y1) y1 = b;
+}
+void VGA_DirtyCursorTouch(void) {
+	if (vga_dirty_track) vd_rows_add(vd_cur_y0, vd_cur_y1);
+}
+
+static bool vd_frame_begin(void) {
+	if (!vga_dirty_track) return false;
+	vd_rows_add(vd_cur_y0, vd_cur_y1);
+	vd_bpp_shift = (vga.mode == M_LIN32) ? 2 :
+	               (vga.mode == M_LIN15 || vga.mode == M_LIN16) ? 1 : 0;
+	const bool same = vd_key.valid &&
+		vd_key.address == vga.draw.address &&
+		vd_key.address_add == vga.draw.address_add &&
+		vd_key.line_length == vga.draw.line_length &&
+		vd_key.lines_total == vga.draw.lines_total &&
+		vd_key.alt == vga.draw.address_line_total &&
+		vd_key.split == vga.draw.split_line &&
+		vd_key.mode == (Bitu)vga.mode &&
+		vd_key.width == vga.draw.width &&
+		vd_key.base == (Bitu)vga.draw.linear_base;
+	vd_key.valid = true;
+	vd_key.address = vga.draw.address;
+	vd_key.address_add = vga.draw.address_add;
+	vd_key.line_length = vga.draw.line_length;
+	vd_key.lines_total = vga.draw.lines_total;
+	vd_key.alt = vga.draw.address_line_total;
+	vd_key.split = vga.draw.split_line;
+	vd_key.mode = (Bitu)vga.mode;
+	vd_key.width = vga.draw.width;
+	vd_key.base = (Bitu)vga.draw.linear_base;
+	if (!same || vga.draw.linear_base != vga.mem.linear || !vga.draw.width ||
+	    !RENDER_LineSkipAllowed()) {
+		return false;
+	}
+	return true;
+}
+
+static INLINE bool vd_line_skippable(Bitu vidstart) {
+	const Bitu off = vidstart & vga.draw.linear_mask;
+	if (off != vidstart) return false;
+	if (off + vga.draw.line_length > vga.draw.linear_mask + 1) return false;
+	const bool hwc = vd_hwc_active();
+	if (hwc || vd_cur_y0 <= vd_cur_y1 || vd_prev_y0 <= vd_prev_y1) {
+		const Bitu rs = vga.config.real_start << 2;
+		if (vidstart < rs) return false;
+		const Bitu lineat = ((vidstart - rs) >> vd_bpp_shift) / vga.draw.width;
+		if (hwc && lineat >= vga.s3.hgc.originy && lineat <= vga.s3.hgc.originy + 63) return false;
+		if (lineat >= vd_cur_y0 && lineat <= vd_cur_y1) return false;
+		if (lineat >= vd_prev_y0 && lineat <= vd_prev_y1) return false;
+	}
+	return vdirty_line_clean(&vga_dirty, (Bit32u)off, (Bit32u)vga.draw.line_length) != 0;
+}
+
+static void vd_frame_end(void) {
+	if (!vga_dirty_track) return;
+	vdirty_frame_end(&vga_dirty);
+	VGA_DirtyRearm();
+	vd_prev_y0 = vd_cur_y0; vd_prev_y1 = vd_cur_y1;
+	vd_cur_y0 = ~(Bitu)0; vd_cur_y1 = 0;
+	vd_rows_add(vd_cur_y0, vd_cur_y1);
+}
+#endif
 
 static void VGA_DrawPart(Bitu lines) {
 	while (lines--) {
+#if defined(__WIIU__)
+		if (vd_frame_skip && vd_line_skippable(vga.draw.address)) {
+			RENDER_DrawLine(NULL);
+		} else {
+			Bit8u * data=VGA_DrawLine( vga.draw.address, vga.draw.address_line );
+			RENDER_DrawLine(data);
+		}
+#else
 		Bit8u * data=VGA_DrawLine( vga.draw.address, vga.draw.address_line );
 		RENDER_DrawLine(data);
+#endif
 		vga.draw.address_line++;
 		if (vga.draw.address_line>=vga.draw.address_line_total) {
 			vga.draw.address_line=0;
@@ -739,6 +845,9 @@ static void VGA_DrawPart(Bitu lines) {
 		VGA_ChangesEnd();
 #endif
 		RENDER_EndUpdate(false);
+#if defined(__WIIU__)
+		vd_frame_end();
+#endif
 	}
 }
 
@@ -937,6 +1046,9 @@ static void VGA_VerticalTimer(Bitu /*val*/) {
 		vga.draw.address += vga.draw.address_add * (vga.draw.vblank_skip/(vga.draw.address_line_total));
 	}
 
+#if defined(__WIIU__)
+	vd_frame_skip = vd_frame_begin();
+#endif
 	// add the draw event
 	switch (vga.draw.mode) {
 	case PART:

@@ -369,6 +369,35 @@ static INLINE PhysPt PAGING_GetPhysicalAddress(PhysPt linAddr) {
 }
 #endif
 
+static INLINE void PAGING_TlbWriteDirect(PhysPt lin_addr, HostPt page_base) {
+	const PhysPt lin_base = lin_addr & ~(PhysPt)0xfffu;
+#if defined(USE_FULL_TLB)
+	paging.tlb.write[lin_addr >> 12] = page_base - lin_base;
+#else
+	get_tlb_entry(lin_addr)->write = page_base - lin_base;
+#endif
+}
+
+static INLINE void PAGING_TlbWriteClear(PhysPt lin_addr) {
+#if defined(USE_FULL_TLB)
+	paging.tlb.write[lin_addr >> 12] = 0;
+#else
+	get_tlb_entry(lin_addr)->write = 0;
+#endif
+}
+
+static INLINE PhysPt PAGING_TlbPhysPage(PhysPt lin_addr) {
+#if defined(USE_FULL_TLB)
+	return paging.tlb.phys_page[lin_addr >> 12];
+#else
+	return get_tlb_entry(lin_addr)->phys_page;
+#endif
+}
+
+#if defined(__WIIU__)
+void PAGING_ReprotectWrites(PageHandler *handler);
+#endif
+
 /* Special inlined memory reading/writing */
 
 static INLINE Bit8u mem_readb_inline(PhysPt address) {

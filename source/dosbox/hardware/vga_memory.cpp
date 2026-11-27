@@ -22,6 +22,7 @@
 #include "dosbox.h"
 #include "mem.h"
 #include "vga.h"
+#include "vga_dirty.h"
 #include "paging.h"
 #include "pic.h"
 #include "inout.h"
@@ -52,6 +53,15 @@
 //#define MEM_CHANGED( _MEM ) vga.changes.map[ (_MEM) >> VGA_CHANGE_SHIFT ] = 1;
 #else
 #define MEM_CHANGED( _MEM ) 
+#endif
+#if defined(__WIIU__)
+#undef MEM_CHANGED
+#define MEM_CHANGED( _MEM ) { VGA_DirtyMark( (Bit32u)(_MEM), 4 ); }
+#define MEM_CHANGED_CHAIN4( _A, _SIZE ) { if (vga_dirty_track) vdirty_mark_chain4(&vga_dirty, (Bit32u)(_A), (_SIZE)); }
+#define MEM_CHANGED_UNCHAINED( _A, _SIZE ) { VGA_DirtyMark( (Bit32u)((_A) << 2), 4u * (_SIZE) ); }
+#else
+#define MEM_CHANGED_CHAIN4( _A, _SIZE ) MEM_CHANGED( _A )
+#define MEM_CHANGED_UNCHAINED( _A, _SIZE ) MEM_CHANGED( (_A) << 2 )
 #endif
 
 #define TANDY_VIDBASE(_X_)  &MemBase[ 0x80000 + (_X_)]
@@ -512,6 +522,18 @@ public:
  		phys_page-=vgapages.base;
 		return &vga.mem.linear[CHECKED3(vga.svga.bank_write_full+phys_page*4096)];
 	}
+#if defined(__WIIU__)
+	HostPt TrapPt(PhysPt addr, Bitu len) {
+		const PhysPt phys = PAGING_GetPhysicalAddress(addr);
+		HostPt base = GetHostWritePt(phys >> 12);
+		VGA_DirtyMark((Bit32u)(base - vga.mem.linear) + (Bit32u)(phys & 0xfff), (Bit32u)len);
+		PAGING_TlbWriteDirect(addr, base);
+		return base + (phys & 0xfff);
+	}
+	void writeb(PhysPt addr,Bitu val) { host_writeb(TrapPt(addr,1), (Bit8u)val); }
+	void writew(PhysPt addr,Bitu val) { host_writew(TrapPt(addr,2), (Bit16u)val); }
+	void writed(PhysPt addr,Bitu val) { host_writed(TrapPt(addr,4), (Bit32u)val); }
+#endif
 };
 
 class VGA_Changes_Handler : public PageHandler {
@@ -663,6 +685,18 @@ public:
 	HostPt GetHostWritePt( Bitu phys_page ) {
 		return GetHostReadPt( phys_page );
 	}
+#if defined(__WIIU__)
+	HostPt TrapPt(PhysPt addr, Bitu len) {
+		const PhysPt phys = PAGING_GetPhysicalAddress(addr);
+		HostPt base = GetHostWritePt(phys >> 12);
+		VGA_DirtyMark((Bit32u)(base - vga.mem.linear) + (Bit32u)(phys & 0xfff), (Bit32u)len);
+		PAGING_TlbWriteDirect(addr, base);
+		return base + (phys & 0xfff);
+	}
+	void writeb(PhysPt addr,Bitu val) { host_writeb(TrapPt(addr,1), (Bit8u)val); }
+	void writew(PhysPt addr,Bitu val) { host_writew(TrapPt(addr,2), (Bit16u)val); }
+	void writed(PhysPt addr,Bitu val) { host_writed(TrapPt(addr,4), (Bit32u)val); }
+#endif
 };
 
 extern void XGA_Write(Bitu port, Bitu val, Bitu len);
@@ -826,6 +860,37 @@ void VGA_ChangedBank(void) {
 	VGA_SetupHandlers();
 }
 
+#if defined(__WIIU__)
+struct VDirtyCore vga_dirty;
+bool vga_dirty_track = false;
+
+void VGA_DirtyUpdateTracking(void) {
+	const bool want = (svgaCard == SVGA_S3Trio) &&
+		(vga.mode == M_LIN8 || vga.mode == M_LIN15 ||
+		 vga.mode == M_LIN16 || vga.mode == M_LIN32);
+	if (want && !vga_dirty_track) {
+		vdirty_init(&vga_dirty, vga.vmemsize);
+		vdirty_all(&vga_dirty);
+	}
+	vga_dirty_track = want;
+}
+
+bool VGA_DirtyWriteProt(PageHandler *h, Bitu phys_page) {
+	if (!vga_dirty_track) return false;
+	HostPt base;
+	if (h == &vgaph.lfb) base = vgaph.lfb.GetHostWritePt(phys_page);
+	else if (h == &vgaph.map) base = vgaph.map.GetHostWritePt(phys_page);
+	else return false;
+	return vdirty_cur_clean(&vga_dirty, (Bit32u)(base - vga.mem.linear)) != 0;
+}
+
+void VGA_DirtyRearm(void) {
+	if (!vga_dirty_track) return;
+	PAGING_ReprotectWrites(&vgaph.lfb);
+	PAGING_ReprotectWrites(&vgaph.map);
+}
+#endif
+
 void VGA_SetupHandlers(void) {
 	vga.svga.bank_read_full = vga.svga.bank_read*vga.svga.bank_size;
 	vga.svga.bank_write_full = vga.svga.bank_write*vga.svga.bank_size;
@@ -966,6 +1031,9 @@ void VGA_SetupHandlers(void) {
 	if(svgaCard == SVGA_S3Trio && (vga.s3.ext_mem_ctrl & 0x10))
 		MEM_SetPageHandler(VGA_PAGE_A0, 16, &vgaph.mmio);
 range_done:
+#if defined(__WIIU__)
+	VGA_DirtyUpdateTracking();
+#endif
 	PAGING_ClearTLB();
 	WIIU_VGA_Fastwrite_Refresh();
 }

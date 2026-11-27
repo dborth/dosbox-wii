@@ -105,6 +105,19 @@ bool PageHandler::writed_checked(PhysPt addr,Bitu val) {
 
 
 
+#if defined(__WIIU__)
+#define PAGING_WRITEPROT 1
+#if defined(__WIIU__)
+bool VGA_DirtyWriteProt(PageHandler *handler, Bitu phys_page);
+#endif
+static INLINE bool PAGING_WriteProtHook(PageHandler *handler, Bitu phys_page) {
+#if defined(__WIIU__)
+	if (VGA_DirtyWriteProt(handler, phys_page)) return true;
+#endif
+	return false;
+}
+#endif
+
 struct PF_Entry {
 	Bitu cs;
 	Bitu eip;
@@ -953,6 +966,10 @@ void PAGING_LinkPage(Bitu lin_page,Bitu phys_page) {
 	else paging.tlb.read[lin_page]=0;
 	if (handler->flags & PFLAG_WRITEABLE) paging.tlb.write[lin_page]=handler->GetHostWritePt(phys_page)-lin_base;
 	else paging.tlb.write[lin_page]=0;
+#if defined(PAGING_WRITEPROT)
+	if (paging.tlb.write[lin_page] && PAGING_WriteProtHook(handler, phys_page))
+		paging.tlb.write[lin_page]=0;
+#endif
 
 	paging.links.entries[paging.links.used++]=lin_page;
 	paging.tlb.readhandler[lin_page]=handler;
@@ -979,6 +996,18 @@ void PAGING_LinkPage_ReadOnly(Bitu lin_page,Bitu phys_page) {
 	paging.tlb.readhandler[lin_page]=handler;
 	paging.tlb.writehandler[lin_page]=&init_page_handler_userro;
 }
+
+#if defined(PAGING_WRITEPROT)
+void PAGING_ReprotectWrites(PageHandler *handler) {
+	for (Bitu i = 0; i < paging.links.used; i++) {
+		const PhysPt lin = (PhysPt)paging.links.entries[i] << 12;
+		if (get_tlb_writehandler(lin) == handler &&
+		    PAGING_WriteProtHook(handler, PAGING_TlbPhysPage(lin)))
+			PAGING_TlbWriteClear(lin);
+	}
+}
+#endif
+
 
 
 

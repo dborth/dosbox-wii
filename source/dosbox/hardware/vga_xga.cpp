@@ -22,6 +22,7 @@
 #include "inout.h"
 #include "mem.h"
 #include "vga.h"
+#include "vga_dirty.h"
 #include <math.h>
 #include <stdio.h>
 #include "callback.h"
@@ -161,7 +162,16 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 		default:
 			break;
 	}
+#if defined(__WIIU__)
+#if defined(__WIIU__)
+	{
+		const Bit32u bpp = (XGA_COLOR_MODE == M_LIN8) ? 1 :
+		                   (XGA_COLOR_MODE == M_LIN32) ? 4 : 2;
+		VGA_DirtyMark(memaddr * bpp, bpp);
 
+	}
+#endif
+#endif
 }
 
 Bitu XGA_GetPoint(Bitu x, Bitu y) {

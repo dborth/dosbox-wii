@@ -120,6 +120,16 @@ static void RENDER_StartLineHandler(const void * s) {
 	render.scale.outLine++;
 }
 
+#if defined(__WIIU__)
+#if defined(__WIIU__)
+bool RENDER_LineSkipAllowed(void) {
+	return render.updating && !render.fullFrame &&
+	       (RENDER_DrawLine == RENDER_StartLineHandler ||
+	        RENDER_DrawLine == render.scale.lineHandler);
+}
+#endif
+#endif
+
 static void RENDER_ClearCacheHandler(const void * src) {
 	Bitu x, width;
 	Bit32u *srcLine, *cacheLine;

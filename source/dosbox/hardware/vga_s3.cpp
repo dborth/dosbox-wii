@@ -20,9 +20,13 @@
 #include "dosbox.h"
 #include "inout.h"
 #include "vga.h"
+#include "vga_dirty.h"
 #include "mem.h"
 
 void SVGA_S3_WriteCRTC(Bitu reg,Bitu val,Bitu iolen) {
+	#if defined(__WIIU__)
+	if (reg >= 0x45 && reg <= 0x4f) VGA_DirtyCursorTouch();
+	#endif
 	switch (reg) {
 	case 0x31:	/* CR31 Memory Configuration */
 //TODO Base address
