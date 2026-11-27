@@ -48,6 +48,17 @@
  * counter using the BIOS_ZeroExtendedSize call */
 static Bit16u size_extended;
 static Bits other_memsystems=0;
+
+struct BIOS_E280_entry {
+	uint64_t	base;
+	uint64_t	length;
+	uint32_t	type;
+	uint32_t	acpi_ext_addr;
+};
+
+#define MAX_E280	16
+static BIOS_E280_entry	E280_table[MAX_E280];
+static unsigned int	E280_table_entries = 0;
 void CMOS_SetRegister(Bitu regNr, Bit8u val); //For setting equipment word
 
 static Bitu INT70_Handler(void) {
@@ -767,6 +778,57 @@ static Bitu INT15_Handler(void) {
 		LOG(LOG_BIOS,LOG_NORMAL)("INT15:Function 0x88 Remaining %04X kb",reg_ax);
 		CALLBACK_SCF(false);
 		break;
+	case 0xe8:
+		switch (reg_al) {
+			case 0x01: { /* E801: memory size */
+					Bitu sz = MEM_TotalPages()*4;
+					if (sz >= 1024) sz -= 1024;
+					else sz = 0;
+					reg_ax = reg_cx = (sz > 0x3C00) ? 0x3C00 : sz; /* extended memory between 1MB and 16MB in KBs */
+					sz -= reg_ax;
+					sz /= 64;   /* extended memory size from 16MB in 64KB blocks */
+					if (sz > 65535) sz = 65535;
+					reg_bx = reg_dx = sz;
+					CALLBACK_SCF(false);
+				}
+				break;
+			case 0x20: { /* E820: MEMORY LISTING */
+					if (reg_edx == 0x534D4150 && reg_ecx >= 20 && (MEM_TotalPages()*4) >= 24000) {
+						if (reg_ebx < E280_table_entries) {
+							BIOS_E280_entry &ent = E280_table[reg_ebx];
+							Bitu seg = SegValue(es);
+
+							/* write to ES:DI */
+							real_writed(seg,reg_di+0x00,(Bit32u)(ent.base));
+							real_writed(seg,reg_di+0x04,(Bit32u)(ent.base >> 32u));
+							real_writed(seg,reg_di+0x08,(Bit32u)(ent.length));
+							real_writed(seg,reg_di+0x0C,(Bit32u)(ent.length >> 32u));
+							real_writed(seg,reg_di+0x10,ent.type);
+							reg_ecx = 20;
+
+							/* return EBX pointing to next entry. wrap around, as most BIOSes do.
+							 * the program is supposed to stop on CF=1 or when we return EBX == 0 */
+							if (++reg_ebx >= E280_table_entries) reg_ebx = 0;
+						}
+						else {
+							CALLBACK_SCF(true);
+						}
+
+						reg_eax = 0x534D4150;
+					}
+					else {
+						reg_eax = 0x8600;
+						CALLBACK_SCF(true);
+					}
+				}
+				break;
+			default:
+				LOG(LOG_BIOS,LOG_ERROR)("INT15:Unknown call ah=E8, al=%2X",reg_al);
+				reg_ah=0x86;
+				CALLBACK_SCF(true);
+				break;
+		}
+		break;
 	case 0x89:	/* SYSTEM - SWITCH TO PROTECTED MODE */
 		{
 			IO_Write(0x20,0x10);IO_Write(0x21,reg_bh);IO_Write(0x21,0);
@@ -1214,6 +1276,26 @@ public:
 		size_extended=IO_Read(0x71);
 		IO_Write(0x70,0x31);
 		size_extended|=(IO_Read(0x71) << 8);
+
+		E280_table_entries = 0;
+		{
+			BIOS_E280_entry &ent = E280_table[E280_table_entries++];
+			ent.base = 0x00000000;
+			ent.length = 0x9F000; /* 640KB minus the EBDA */
+			ent.type = 1;
+		}
+		{
+			BIOS_E280_entry &ent = E280_table[E280_table_entries++];
+			ent.base = 0x000C0000;
+			ent.length = 0x40000;
+			ent.type = 2; /* reserved */
+		}
+		if (MEM_TotalPages() > 0x100) {
+			BIOS_E280_entry &ent = E280_table[E280_table_entries++];
+			ent.base = 0x00100000;
+			ent.length = (Bit64u)(MEM_TotalPages()-0x100u)*4096u;
+			ent.type = 1;
+		}
 		BIOS_HostTimeSync();
 	}
 	~BIOS(){
