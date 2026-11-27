@@ -4,7 +4,7 @@
  * WutEmulatorVideo.h
  *
  * EmulatorVideoDriver implementation for Wii U: converts DOSBox's RGB565
- * frame into a linear RGBA8 GX2 texture and draws it with the shared
+ * frame into a linear RGB565 GX2 texture and draws it with the shared
  * Texture2DShader, to both the TV and the GamePad.
  ***************************************************************************/
 #pragma once
@@ -31,11 +31,11 @@ class WutEmulatorVideo : public EmulatorVideoDriver
 		EmulatorVideoCapabilities getCapabilities() const override;
 		bool getCanvasRect(float* x, float* y, float* w, float* h) override;
 
-		//! Copies the live RGBA8 texture into a driver-owned buffer so it
+		//! Copies the live RGB565 texture into a driver-owned buffer so it
 		//! survives until releaseSnapshot()
 		void snapshotFrame() override;
 		bool getSnapshotInfo(FrameSnapshotInfo* info) const override;
-		//! Packs the RGBA8 buffer snapshotFrame() captured into RGB24
+		//! Packs the RGB565 buffer snapshotFrame() captured into RGB24
 		bool readFrameRowRGB24(int y, uint8_t* dst) override;
 		void releaseSnapshot() override;
 
@@ -90,6 +90,6 @@ class WutEmulatorVideo : public EmulatorVideoDriver
 		// Allocated by snapshotFrame(), freed by releaseSnapshot()
 		uint8_t* screenshotSnapshot = nullptr;
 		int snapWidth = 0, snapHeight = 0;
-		uint32_t snapPitch = 0; // texels/row, RGBA8, as snapshotted
+		uint32_t snapPitch = 0; // texels/row, RGB565, as snapshotted
 		float snapX = 0, snapY = 0, snapW = 0, snapH = 0; // canvas rect at capture
 };
