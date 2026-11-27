@@ -629,6 +629,7 @@ void Mouse_AfterNewVideoMode(bool setmode) {
 	if (setmode && mode == mouse.mode) LOG(LOG_MOUSE,LOG_NORMAL)("New video mode is the same as the old");
 	mouse.gran_x = (Bit16s)0xffff;
 	mouse.gran_y = (Bit16s)0xffff;
+	int max_x = 639;
 	switch (mode) {
 	case 0x00:
 	case 0x01:
@@ -665,10 +666,13 @@ void Mouse_AfterNewVideoMode(bool setmode) {
 	default:
 		LOG(LOG_MOUSE,LOG_ERROR)("Unhandled videomode %X on reset",mode);
 		mouse.inhibit_draw = true;
-		return;
+		if (setmode) return;
+		max_x = (int)CurMode->swidth - 1;
+		mouse.max_y = (int)CurMode->sheight - 1;
+		break;
 	}
 	mouse.mode = mode;
-	mouse.max_x = 639;
+	mouse.max_x = max_x;
 	mouse.min_x = 0;
 	mouse.min_y = 0;
 
@@ -844,10 +848,14 @@ static Bitu INT33_Handler(void) {
 		DrawCursor();
 		break;
 	case 0x0b:	/* Read Motion Data */
-		reg_cx=static_cast<Bit16s>(mouse.mickey_x);
-		reg_dx=static_cast<Bit16s>(mouse.mickey_y);
-		mouse.mickey_x=0;
-		mouse.mickey_y=0;
+		{
+			int whole_x = (int)mouse.mickey_x;
+			int whole_y = (int)mouse.mickey_y;
+			mouse.mickey_x -= (float)whole_x;
+			mouse.mickey_y -= (float)whole_y;
+			reg_cx=static_cast<Bit16s>(whole_x);
+			reg_dx=static_cast<Bit16s>(whole_y);
+		}
 		break;
 	case 0x0c:	/* Define interrupt subroutine parameters */
 		mouse.sub_mask=reg_cx;
