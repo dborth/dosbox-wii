@@ -26,13 +26,14 @@ namespace {
 
 	void flushRange(uint8_t * lo, uint8_t * hi)
 	{
-		uint8_t * line = (uint8_t *)((uintptr_t)lo & ~(CACHE_LINE - 1));
+		uint8_t * first = (uint8_t *)((uintptr_t)lo & ~(CACHE_LINE - 1));
+		uint8_t * line;
 
-		while (line < hi)
-		{
-			asm volatile("dcbst %y0\n\t icbi %y0" :: "Z"(*line));
-			line += CACHE_LINE;
-		}
+		for (line = first; line < hi; line += CACHE_LINE)
+			asm volatile("dcbst %y0" :: "Z"(*line));
+		asm volatile("sync");
+		for (line = first; line < hi; line += CACHE_LINE)
+			asm volatile("icbi %y0" :: "Z"(*line));
 		asm volatile("sync\n\t isync");
 	}
 }
