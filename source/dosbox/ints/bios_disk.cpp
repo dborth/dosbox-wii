@@ -646,6 +646,9 @@ static Bitu INT13_DiskHandler(void) {
 		bufptr = dap.off;
 		for(i=0;i<dap.num;i++) {
 			last_status = imageDiskList[drivenum]->Read_AbsoluteSector(dap.sector+i, sectbuf);
+#if C_IDE
+			IDE_EmuINT13DiskReadByBIOS_LBA(reg_dl,dap.sector+i);
+#endif
 			if(last_status != 0x00) {
 				real_writew(SegValue(ds),reg_si+2,i);
 				reg_ah = 0x04;
@@ -719,8 +722,14 @@ static Bitu INT13_DiskHandler(void) {
 		if (bufsz > 0x1E) bufsz = 0x1E;
 		else bufsz = 0x1A;
 
-		imageDiskList[drivenum]->Get_Geometry(&tmpheads, &tmpcyl, &tmpsect, &tmpsize);
-		LBA = (Bit64u)tmpcyl * tmpheads * tmpsect;
+		tmpheads = tmpcyl = tmpsect = tmpsize = 0;
+#if C_IDE
+		if (!IDE_GetPhysGeometry(reg_dl, tmpheads, tmpcyl, tmpsect, tmpsize, LBA))
+#endif
+		{
+			imageDiskList[drivenum]->Get_Geometry(&tmpheads, &tmpcyl, &tmpsect, &tmpsize);
+			LBA = imageDiskList[drivenum]->getLBA();
+		}
 		real_writew(segat,bufptr+0x00,bufsz);
 		real_writew(segat,bufptr+0x02,0x0003);  /* C/H/S valid, DMA boundary errors handled */
 		real_writed(segat,bufptr+0x04,tmpcyl);
