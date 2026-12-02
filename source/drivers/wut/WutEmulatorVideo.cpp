@@ -6,11 +6,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <vector>
 
 #include <coreinit/memdefaultheap.h>
 #include <gx2/mem.h>
 #include <gx2/surface.h>
 #include <gx2/utils.h>
+#include <coreinit/cache.h>
+#include <dmae/mem.h>
+#include <dmae/sync.h>
 #include <whb/gfx.h>
 
 #include "WutEmulatorVideo.h"
@@ -273,10 +277,53 @@ void WutEmulatorVideo::uploadFrame(const uint16_t* pixels, int width, int height
 
 	int first = height, last = 0;
 
+	static const uint32_t DMA_MIN_BYTES = 5120;
+	const uint32_t rowBytes = (uint32_t)width * 2;
+	DMAETimeStamp lastCopy = 0;
+	static std::vector<uint8_t> dmaRow;
+	dmaRow.assign(height, 0);
+	for (int y = 0; y < height;)
+	{
+		if (changedLines && !changedLines[y]) { dmaRow[y++] = 0; continue; }
+		int end = y + 1;
+		while (end < height && (!changedLines || changedLines[end]))
+			end++;
+		const bool dma = (uint32_t)(end - y) * rowBytes >= DMA_MIN_BYTES;
+		for (int r = y; r < end; r++)
+			dmaRow[r] = dma;
+		if (dma)
+		{
+			if ((uint32_t)pitch == dstStride)
+			{
+				const uint8_t* src = reinterpret_cast<const uint8_t*>(pixels) + (size_t)y * pitch;
+				const uint32_t bytes = (uint32_t)(end - y) * dstStride;
+				DCFlushRange((void*)src, bytes);
+				lastCopy = DMAECopyMem(dst + (size_t)y * dstStride, src, bytes / 4, DMAE_SWAP_16);
+			}
+			else
+			{
+				for (int r = y; r < end; r++)
+				{
+					const uint8_t* src = reinterpret_cast<const uint8_t*>(pixels) + (size_t)r * pitch;
+					DCFlushRange((void*)src, (rowBytes + 3) & ~3u);
+					lastCopy = DMAECopyMem(dst + (size_t)r * dstStride, src, (rowBytes + 3) / 4, DMAE_SWAP_16);
+				}
+			}
+		}
+		y = end;
+	}
+
 	for (int y = 0; y < height; y++)
 	{
 		if (changedLines && !changedLines[y])
 			continue;
+		if (dmaRow[y])
+		{
+			if (y < first)
+				first = y;
+			last = y + 1;
+			continue;
+		}
 		if (y < first)
 			first = y;
 		last = y + 1;
@@ -295,6 +342,8 @@ void WutEmulatorVideo::uploadFrame(const uint16_t* pixels, int width, int height
 			out[width - 1] = __builtin_bswap16(srcRow[width - 1]);
 	}
 
+	if (lastCopy)
+		while (!DMAEWaitDone(lastCopy)) {}
 	if (last > first)
 		GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, dst + (size_t)first * dstStride, (uint32_t)(last - first) * dstStride);
 }
