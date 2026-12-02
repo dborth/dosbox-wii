@@ -65,6 +65,12 @@
 /* Define to 1 to use a x86 assembly fpu core */
 #define C_FPU_X86 0
 
+#ifdef HW_RVL
+#define C_FDC 0
+#else
+#define C_FDC 1
+#endif
+
 /* Define to 1 to use a unaligned memory access */
 #define C_UNALIGNED_MEMORY 0
 

@@ -86,6 +86,15 @@ extern RealPt imgDTAPtr; /* Real memory location of temporary DTA pointer for fa
 extern DOS_DTA *imgDTA;
 
 void swapInDisks(void);
+#if C_FDC
+void updateFloppyDPT(void);
+extern bool imageDiskChange[MAX_DISK_IMAGES];
+
+class Section;
+void FDC_Primary_Init(Section *sec);
+bool FDC_AssignINT13Disk(unsigned char drv);
+bool FDC_UnassignINT13Disk(unsigned char drv);
+#endif
 void swapInNextDisk(void);
 bool getSwapRequest(void);
 

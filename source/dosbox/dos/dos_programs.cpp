@@ -98,6 +98,9 @@ const char* UnmountHelper(char umount) {
 #endif
 		delete imageDiskList[i_drive];
 		imageDiskList[i_drive] = NULL;
+#if C_FDC
+		if (i_drive < 2) { FDC_UnassignINT13Disk(i_drive); updateFloppyDPT(); }
+#endif
 	}
 
 	return MSG_Get("PROGRAM_MOUNT_UMOUNT_SUCCESS");
@@ -1580,6 +1583,10 @@ public:
 			}
 #endif
 			updateDPT();
+#if C_FDC
+			imageDiskChange[drive - '0'] = true;
+			if ((drive - '0') < 2) { FDC_AssignINT13Disk(drive - '0'); incrementFDD(); updateFloppyDPT(); }
+#endif
 			WriteOut(MSG_Get("PROGRAM_IMGMOUNT_MOUNT_NUMBER"),drive - '0',temp_line.c_str());
 		}
 

@@ -39,6 +39,7 @@
 #include "programs.h"
 #include "support.h"
 #include "mapper.h"
+#include "bios_disk.h"
 #include "ints/int10.h"
 #include "render.h"
 #include "pci_bus.h"
@@ -523,6 +524,20 @@ void DOSBOX_Init(void) {
 	secprop->AddInitFunction(&VGA_Init);
 	secprop->AddInitFunction(&KEYBOARD_Init);
 
+
+#if C_FDC
+	secprop=control->AddSection_prop("fdc, primary",&FDC_Primary_Init,true);
+	Pbool = secprop->Add_bool("enable",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Enable the primary floppy controller (ports 3F0-3F5/3F7, IRQ6, DMA2).");
+	Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,0);
+	Pint->Set_help("IRQ (default 6).");
+	Pint = secprop->Add_int("dma",Property::Changeable::OnlyAtStart,0);
+	Pint->Set_help("DMA channel (default 2).");
+	Phex = secprop->Add_hex("io",Property::Changeable::OnlyAtStart,0);
+	Phex->Set_help("Base I/O port (default 3F0).");
+	Pbool = secprop->Add_bool("instant mode",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Skip seek and motor delays.");
+#endif
 
 #if defined(PCI_FUNCTIONALITY_ENABLED)
 #if defined(__WIIU__)
