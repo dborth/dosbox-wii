@@ -381,16 +381,20 @@ The default file holds every setting DOSBox Wii has, each with DOSBox's own comm
 |---|---|
 | `[sdl]` | Mouse speed and the mapper file (below) |
 | `[display]` | Video output (below) |
-| `[dosbox]` | `language`, `machine` (default `svga_s3`), `captures`, `memsize` (default 16 MB; the Wii takes at most 16, the Wii U up to 63) |
+| `[dosbox]` | `language`, `machine` (default `svga_s3`), `captures`, `memsize` (default 16 MB; the Wii takes at most 16, the Wii U up to 63), and on the Wii U `isapnpbios` |
 | `[render]` | `frameskip` |
-| `[cpu]` | CPU core, type and cycles |
+| `[cpu]` | CPU core, type and cycles; on the Wii U also `enable pse` |
+| `[fdc, primary]` | Wii U: floppy disk controller (below) |
+| `[voodoo]` | Wii U: 3dfx Voodoo card (below) |
+| `[pci]` | Wii U: no settings (the PCI bus is always on) |
+| `[ide, primary]`, `[ide, secondary]` | Wii U: IDE hard disk controllers (below) |
 | `[mixer]` | Mixer options |
 | `[sblaster]`, `[gus]`, `[speaker]` | Sound Blaster and OPL, Gravis Ultrasound, PC speaker, Tandy and Disney |
 | `[joystick]` | DOS joystick options |
 | `[dos]` | `xms`, `ems`, `umb`, `keyboardlayout` |
 | `[autoexec]` | Commands run at startup |
 
-This build has no `[midi]`, `[serial]`, `[ipx]`, `[pci]` or `[debug]` section.
+This build has no `[midi]`, `[serial]`, `[ipx]` or `[debug]` section, and the Wii build has no `[fdc, primary]`, `[voodoo]`, `[pci]` or `[ide, ...]` section.
 
 A conf from a PC build of DOSBox still loads. A section or setting this build doesn't have is ignored without a message: the line is read, matches nothing, and is dropped the next time you **Save**. (The lines under an unknown section header are read as part of the section above it, where a setting name that section doesn't have is ignored too.) A number outside its range is set to the nearest limit; a text value that isn't one of the listed choices falls back to the default.
 
@@ -423,6 +427,24 @@ A conf from a PC build of DOSBox still loads. A section or setting this build do
 | `autolock` | **Ignored.** The mouse is always captured | `true` |
 
 **`[render]`** has `frameskip` only (0 to 10, default 0). An old `scaler`, `forced` or `aspect` line in `[render]` is ignored; the aspect setting is now `[display] aspect`.
+
+**Windows 9x and 3dfx (Wii U only).** These emulate the parts of a PC that Windows 95/98 and 3dfx games look for.
+All are read at startup.
+
+| Setting | Values | Default |
+|---|---|---|
+| `[dosbox] isapnpbios` | `true`, `false`: the Plug & Play BIOS Windows 9x uses to find the devices | `false` |
+| `[cpu] enable pse` | `auto` (on for `cputype=pentium` and `pentium_slow`), `pse` (always), `none`: 4 MB pages | `auto` |
+| `[ide, primary] enable`, `[ide, secondary] enable` | `true`, `false`: the IDE controllers (primary 1F0/3F6 IRQ 14, secondary 170/376 IRQ 15). `IMGMOUNT 2` and `3` attach hard disk images to the primary | `false` |
+| `[ide, ...] int13fakeio` | `true`, `false`: replay the controller accesses a real BIOS makes during INT 13h disk I/O; needed for Windows 9x's 32-bit disk access | `false` |
+| `[ide, ...] int13fakev86io` | `true`, `false`: the same through real I/O instructions in virtual 8086 mode | `false` |
+| `[ide, ...] enable pio32`, `ignore pio32` | accept, or ignore, 32-bit transfers on the data port | `true`, `false` |
+| `[ide, ...] io`, `altio`, `irq` | non-standard ports or IRQ; `0` is the standard one | `0` |
+| `[fdc, primary] enable` | `true`, `false`: the floppy controller (3F0-3F5/3F7, IRQ 6, DMA 2) a booted Windows uses for drive A: | `false` |
+| `[fdc, primary] instant mode` | `true`, `false`: skip seek and motor delays | `false` |
+| `[fdc, primary] io`, `irq`, `dma` | non-standard resources; `0` is the standard one | `0` |
+| `[voodoo] voodoo_card` | `false`, `software`, `opengl` (drawn by the Wii U's GPU): a 3dfx Voodoo 1 on the PCI bus; games need their Glide driver | `false` |
+| `[voodoo] voodoo_maxmem` | `true` (4 MB, two texture units), `false` (2 MB, one) | `true` |
 
 Everything else in `[cpu]`, `[sblaster]`, `[dos]` and the other sections is standard DOSBox r4301: see the comments in the file.
 
