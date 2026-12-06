@@ -18,6 +18,7 @@
 
 
 #include "dosbox.h"
+#include "governor.h"
 #include "callback.h"
 #include "bios.h"
 #include "bios_disk.h"
@@ -202,6 +203,7 @@ Bit8u imageDisk::Read_Sector(Bit32u head,Bit32u cylinder,Bit32u sector,void * da
 }
 
 Bit8u imageDisk::Read_AbsoluteSector(Bit32u sectnum, void * data) {
+	GOV_IO_SCOPE();
 	Bit32u bytenum;
 
 	bytenum = sectnum * sector_size;
@@ -234,6 +236,7 @@ Bit8u imageDisk::Write_Sector(Bit32u head,Bit32u cylinder,Bit32u sector,void * d
 
 
 Bit8u imageDisk::Write_AbsoluteSector(Bit32u sectnum, void *data) {
+	GOV_IO_SCOPE();
 	Bit32u bytenum;
 
 	bytenum = sectnum * sector_size;

@@ -29,6 +29,7 @@
 #include "support.h"
 #include "cross.h"
 #include "inout.h"
+#include "governor.h"
 #if defined(__WIIU__)
 #include "timer.h"
 #include "wb_cache.h"
@@ -39,6 +40,7 @@ void DOS_WbCacheTick(void) { wb_idle_close(GetTicks()); }
 
 
 bool localDrive::FileCreate(DOS_File * * file,char * name,Bit16u /*attributes*/) {
+	GOV_IO_SCOPE();
 //TODO Maybe care for attributes but not likely
 	char newname[CROSS_LEN];
 	strcpy(newname,basedir);
@@ -78,6 +80,7 @@ bool localDrive::FileCreate(DOS_File * * file,char * name,Bit16u /*attributes*/)
 }
 
 bool localDrive::FileOpen(DOS_File * * file,char * name,Bit32u flags) {
+	GOV_IO_SCOPE();
 	const char* type;
 	switch (flags&0xf) {
 	case OPEN_READ:        type = "rb" ; break;
@@ -499,6 +502,7 @@ localDrive::~localDrive() {
 
 //TODO Maybe use fflush, but that seemed to fuck up in visual c
 bool localFile::Read(Bit8u * data,Bit16u * size) {
+	GOV_IO_SCOPE();
 	if ((this->flags & 0xf) == OPEN_WRITE) {	// check if file opened in write-only mode
 		DOS_SetError(DOSERR_ACCESS_DENIED);
 		return false;
@@ -515,6 +519,7 @@ bool localFile::Read(Bit8u * data,Bit16u * size) {
 }
 
 bool localFile::Write(Bit8u * data,Bit16u * size) {
+	GOV_IO_SCOPE();
 	Bit32u lastflags = this->flags & 0xf;
 	if (lastflags == OPEN_READ || lastflags == OPEN_READ_NO_MOD) {	// check if file opened in read-only mode
 		DOS_SetError(DOSERR_ACCESS_DENIED);
@@ -533,6 +538,7 @@ bool localFile::Write(Bit8u * data,Bit16u * size) {
 }
 
 bool localFile::Seek(Bit32u * pos,Bit32u type) {
+	GOV_IO_SCOPE();
 	int seektype;
 	switch (type) {
 	case DOS_SEEK_SET:seektype=SEEK_SET;break;
@@ -560,6 +566,7 @@ bool localFile::Seek(Bit32u * pos,Bit32u type) {
 }
 
 bool localFile::Close() {
+	GOV_IO_SCOPE();
 	// only close if one reference left
 	if (refCtr==1) {
 #if defined(__WIIU__)

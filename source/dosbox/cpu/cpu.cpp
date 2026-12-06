@@ -34,6 +34,7 @@
 #include "callback.h"
 #include "lazyflags.h"
 #include "support.h"
+#include "governor.h"
 
 Bitu DEBUG_EnableDebugger(void);
 extern void GFX_SetTitle(Bit32s cycles ,int frameskip,bool paused);
@@ -64,6 +65,7 @@ Bit32s CPU_CycleLimit = -1;
 Bit32s CPU_CycleUp = 0;
 Bit32s CPU_CycleDown = 0;
 Bit64s CPU_IODelayRemoved = 0;
+Bit64s CPU_IODelayBanked = 0;
 CPU_Decoder * cpudecoder;
 bool CPU_CycleAutoAdjust = false;
 bool CPU_SkipCycleAutoAdjust = false;
@@ -2230,6 +2232,7 @@ static Bits HLT_Decode(void) {
 	if (reg_eip!=cpu.hlt.eip || SegValue(cs) != cpu.hlt.cs) {
 		cpudecoder=cpu.hlt.old_decoder;
 	} else {
+		GOV_HALT();
 		CPU_IODelayRemoved += CPU_Cycles;
 		CPU_Cycles=0;
 	}
@@ -2238,6 +2241,7 @@ static Bits HLT_Decode(void) {
 
 void CPU_HLT(Bitu oldeip) {
 	reg_eip=oldeip;
+	GOV_HALT();
 	CPU_IODelayRemoved += CPU_Cycles;
 	CPU_Cycles=0;
 	cpu.hlt.cs=SegValue(cs);
@@ -2353,6 +2357,7 @@ extern Bit32s ticksDone;
 extern Bit32u ticksScheduled;
 
 void CPU_Reset_AutoAdjust(void) {
+	CPU_IODelayBanked += CPU_IODelayRemoved;
 	CPU_IODelayRemoved = 0;
 	ticksDone = 0;
 	ticksScheduled = 0;

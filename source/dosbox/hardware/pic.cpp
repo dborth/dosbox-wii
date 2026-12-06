@@ -24,6 +24,7 @@
 #include "paging.h"
 #include "timer.h"
 #include "setup.h"
+#include "governor.h"
 
 #define PIC_QUEUESIZE 512
 
@@ -521,6 +522,7 @@ bool PIC_RunQueue(void) {
 	/* Check to see if a new millisecond needs to be started */
 	CPU_CycleLeft+=CPU_Cycles;
 	CPU_Cycles=0;
+	GOV_CHECK();
 	if (CPU_CycleLeft<=0) {
 		return false;
 	}
@@ -550,6 +552,7 @@ bool PIC_RunQueue(void) {
 			CPU_Cycles=CPU_CycleLeft;
 		}
 	} else CPU_Cycles=CPU_CycleLeft;
+	GOV_FIRST_SLICE();
 	CPU_CycleLeft-=CPU_Cycles;
 	if 	(PIC_IRQCheck)	PIC_runIRQs();
 	return true;

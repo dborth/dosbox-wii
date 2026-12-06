@@ -51,6 +51,7 @@
 #include "inout.h"
 #include "lazyflags.h"
 #include "pic.h"
+#include "governor.h"
 #include "drivers/Codegen.h"
 #include "drivers/BulkMemory.h"
 #include "vga.h"
@@ -233,6 +234,7 @@ void CPU_Core_Dynrec_ReclaimCache(void) {
 Bits CPU_Core_Dynrec_Run(void) {
 	if (GCC_UNLIKELY(cache_lent)) E_Exit("The dynamic core ran while its code cache was lent out");
 	for (;;) {
+		GOV_CHECK();
 		// Determine the linear address of CS:EIP
 		PhysPt ip_point=SegPhys(cs)+reg_eip;
 		#if C_HEAVY_DEBUG

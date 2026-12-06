@@ -42,6 +42,7 @@
 #include "bios_disk.h"
 #include "ints/int10.h"
 #include "render.h"
+#include "governor.h"
 #include "pci_bus.h"
 #include "ide.h"
 
@@ -142,7 +143,9 @@ static Bitu Normal_Loop(void) {
 	Bits ret;
 	while (1) {
 		if (PIC_RunQueue()) {
+			GOV_CoreEnter();
 			ret = (*cpudecoder)();
+			GOV_CoreLeave();
 			if (GCC_UNLIKELY(ret<0)) return 1;
 			if (ret>0) {
 				if (GCC_UNLIKELY(ret >= CB_MAX)) return 0;
@@ -154,7 +157,11 @@ static Bitu Normal_Loop(void) {
 #endif
 		} else {
 			GFX_Events();
-			if (ticksRemain>0) {
+			if (GOV_MsBoundary()) {
+				ticksLast = GetTicks();
+				ticksRemain = 0;
+				TIMER_AddTick();
+			} else if (ticksRemain>0) {
 				TIMER_AddTick();
 				ticksRemain--;
 			} else {increaseticks();return 0;}
