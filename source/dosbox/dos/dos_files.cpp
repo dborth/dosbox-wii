@@ -1146,6 +1146,8 @@ Bit8u DOS_FCBWrite(Bit16u seg,Bit16u offset,Bit16u recno) {
 	Bit8u * copybuf=FIOW_CopyBuf();
 	MEM_BlockRead(Real2Phys(dos.dta())+recno*rec_size,copybuf,rec_size);
 	Bit16u towrite=rec_size;
+	DOS_File * f=Files[fhandle];
+	FIOW_HOLD(f);
 	if (!DOS_WriteFile(fhandle,copybuf,&towrite,true)) return FCB_ERR_WRITE;
 	Bit32u size;Bit16u date,time;
 	fcb.GetSizeDateTime(size,date,time);
@@ -1158,8 +1160,8 @@ Bit8u DOS_FCBWrite(Bit16u seg,Bit16u offset,Bit16u recno) {
 	Bit16u min = (Bit16u)((seconds % 3600)/60);
 	Bit16u sec = (Bit16u)(seconds % 60);
 	time = DOS_PackTime(hour,min,sec);
-	Files[fhandle]->time = time;
-	Files[fhandle]->date = date;
+	f->time = time;
+	f->date = date;
 	fcb.SetSizeDateTime(size,date,time);
 	if (++cur_rec>127) { cur_block++;cur_rec=0; }	
 	fcb.SetRecord(cur_block,cur_rec);
@@ -1174,6 +1176,8 @@ Bit8u DOS_FCBIncreaseSize(Bit16u seg,Bit16u offset) {
 	Bit32u pos=((cur_block*128)+cur_rec)*rec_size;
 	if (!DOS_SeekFile(fhandle,&pos,DOS_SEEK_SET,true)) return FCB_ERR_WRITE; 
 	Bit16u towrite=0;
+	DOS_File * f=Files[fhandle];
+	FIOW_HOLD(f);
 	if (!DOS_WriteFile(fhandle,FIOW_CopyBuf(),&towrite,true)) return FCB_ERR_WRITE;
 	Bit32u size;Bit16u date,time;
 	fcb.GetSizeDateTime(size,date,time);
@@ -1186,8 +1190,8 @@ Bit8u DOS_FCBIncreaseSize(Bit16u seg,Bit16u offset) {
 	Bit16u min = (Bit16u)((seconds % 3600)/60);
 	Bit16u sec = (Bit16u)(seconds % 60);
 	time = DOS_PackTime(hour,min,sec);
-	Files[fhandle]->time = time;
-	Files[fhandle]->date = date;
+	f->time = time;
+	f->date = date;
 	fcb.SetSizeDateTime(size,date,time);
 	fcb.SetRecord(cur_block,cur_rec);
 	return FCB_SUCCESS;

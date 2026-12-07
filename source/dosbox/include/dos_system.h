@@ -135,10 +135,11 @@ public:
 	bool Close();
 	Bit16u GetInformation(void);
 	bool UpdateDateTimeFromHost(void);   
-	bool HostIOOnly(void) { return true; }
+	bool HostIOOnly(void) { return on_sdcard; }
 	void FlagReadOnlyMedium(void);
 	void Flush(void);
 	FILE * fhandle; //todo handle this properly
+	bool on_sdcard;
 private:
 	bool read_only_medium;
 	enum { NONE,READ,WRITE } last_action;

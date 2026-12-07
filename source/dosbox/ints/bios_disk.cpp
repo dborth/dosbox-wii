@@ -35,6 +35,7 @@
 #include "cpu.h"
 #include "pic.h"
 #include "int10.h"
+#include "fio_worker.h"
 
 
 
@@ -181,6 +182,7 @@ bool getSwapRequest(void) {
 void swapInNextDisk(bool pressed) {
 	if (!pressed)
 		return;
+	FIOW_WaitIdleHost();
 	DriveManager::CycleAllDisks();
 	/* Hack/feature: rescan all disks as well */
 	LOG_MSG("Diskcaching reset for normal mounted drives.");

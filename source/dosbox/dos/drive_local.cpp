@@ -73,6 +73,7 @@ bool localDrive::FileCreate(DOS_File * * file,char * name,Bit16u /*attributes*/)
 	if(!existing_file) dirCache.AddEntry(newname, true);
 	/* Make the 16 bit device information */
 	localFile * lf=new localFile(name,hand);
+	lf->on_sdcard=on_sdcard;
 #if defined(__WIIU__)
 	strcpy(lf->wb_hostpath,temp_name);
 	lf->wb_writable=true;
@@ -144,6 +145,7 @@ bool localDrive::FileOpen(DOS_File * * file,char * name,Bit32u flags) {
 	}
 
 	localFile * lf=new localFile(name,hand);
+	lf->on_sdcard=on_sdcard;
 #if defined(__WIIU__)
 	strcpy(lf->wb_hostpath,newname);
 	lf->wb_writable=hand_wr;
@@ -493,6 +495,7 @@ localDrive::localDrive(const char * startdir,Bit16u _bytes_sector,Bit8u _sectors
 	allocation.total_clusters=_total_clusters;
 	allocation.free_clusters=_free_clusters;
 	allocation.mediaid=_mediaid;
+	on_sdcard=FIOW_OnSdCard(basedir);
 
 	for (Bitu i=0;i<MAX_OPENDIRS;i++) srchInfo[i].srch_dir=0;
 
@@ -600,6 +603,7 @@ localFile::localFile(const char* _name, FILE * handle) {
 	wb_writable=false;
 #endif
 	open=true;
+	on_sdcard=false;
 	UpdateDateTimeFromHost();
 
 	attr=DOS_ATTR_ARCHIVE;

@@ -24,8 +24,10 @@
 #include <coreinit/event.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
+#include <whb/sdcard.h>
 #include <malloc.h>
 #include <stdint.h>
+#include <string.h>
 #include "callback.h"
 #include "cpu.h"
 #include "regs.h"
@@ -52,8 +54,10 @@ struct FiowJob {
 #define FIOW_BUF_DEPTH 8
 
 static FiowJob * volatile s_ring[FIOW_RING];
-/* The worker and a waiter that gives up both claim a finished slot; the winner owns the job's frame */
+/* The worker claims a job before running it and again after; a waiter that gives up claims it instead */
 static FiowJob * volatile s_claim[FIOW_RING];
+#define FIOW_RUNNING ((FiowJob *)1)
+#define FIOW_GIVEN_UP ((FiowJob *)2)
 static volatile unsigned s_head, s_tail;
 static FiowJob * volatile s_cur;
 static OSEvent s_event;
@@ -61,7 +65,7 @@ static OSThread s_thread;
 alignas(16) static uint8_t s_stack[FIOW_STACK];
 static OSThread * s_emu;
 static volatile bool s_quit;
-static bool s_created, s_live, s_left_behind, s_abandoned;
+static bool s_created, s_live, s_left_behind, s_abandoned, s_gave_up;
 static int s_int21;
 static Bit8u * s_copybuf[FIOW_BUF_DEPTH];
 
@@ -77,9 +81,14 @@ static int fiow_loop(int, void *) {
 		__sync_synchronize();
 		const unsigned slot = s_head % FIOW_RING;
 		FiowJob * j = s_ring[slot];
+		if (!__sync_bool_compare_and_swap(&s_claim[slot], j, FIOW_RUNNING)) {
+			__sync_synchronize();
+			s_head = s_head + 1;
+			continue;
+		}
 		s_cur = j;
 		(*j->fn)();
-		const bool mine = __sync_bool_compare_and_swap(&s_claim[slot], j, (FiowJob *)NULL);
+		const bool mine = __sync_bool_compare_and_swap(&s_claim[slot], FIOW_RUNNING, (FiowJob *)NULL);
 		s_cur = NULL;
 		__sync_synchronize();
 		s_head = s_head + 1;
@@ -126,6 +135,7 @@ void FIOW_Shutdown(void) {
 	if (!OSIsThreadTerminated(&s_thread)) {
 		LOG_MSG("DOS: file worker did not stop in %u ms, left behind", FIOW_STOP_MS);
 		s_left_behind = true;
+		s_gave_up = true;
 		return;
 	}
 	OSJoinThread(&s_thread, NULL);
@@ -133,6 +143,24 @@ void FIOW_Shutdown(void) {
 }
 
 bool FIOW_Busy(void) { return s_head != s_tail; }
+
+bool FIOW_GaveUp(void) { return s_gave_up; }
+
+/* For code outside the guest (menu, hotkeys) that changes a drive: waits on the host, never runs the guest */
+void FIOW_WaitIdleHost(void) {
+	if (!s_live) return;
+	while (s_head != s_tail) OSSleepTicks(OSMicrosecondsToTicks(100));
+}
+
+bool FIOW_OnSdCard(const char * path) {
+	const char * sd = WHBGetSdCardMountPath();
+	if (!path || !sd || !sd[0]) return false;
+	if (strncmp(path, "fs:", 3) == 0) path += 3;
+	if (strncmp(sd, "fs:", 3) == 0) sd += 3;
+	size_t n = strlen(sd);
+	while (n && sd[n - 1] == '/') n--;
+	return n && strncmp(path, sd, n) == 0 && (path[n] == '/' || path[n] == 0);
+}
 
 bool FIOW_OnWorker(void) { return s_created && OSGetCurrentThread() == &s_thread; }
 
@@ -177,9 +205,9 @@ Bit8u * FIOW_CopyBuf(void) {
 	return s_copybuf[d];
 }
 
-/* The emulation thread may idle in a guest DOS call made from real or virtual 8086 mode only */
+/* The emulation thread may idle only in a guest DOS call made from real mode */
 static inline bool fiow_can_idle(void) {
-	return s_int21 > 0 && (!cpu.pmode || GETFLAG(VM));
+	return s_int21 > 0 && !cpu.pmode;
 }
 
 void FIOW_Drain(void) {
@@ -236,6 +264,9 @@ void FIOW_Run(const std::function<void()> &fn) {
 		if (!j.done) {
 			if (__sync_bool_compare_and_swap(&s_claim[slot], &j, (FiowJob *)NULL)) {
 				s_abandoned = true;
+			} else if (__sync_bool_compare_and_swap(&s_claim[slot], FIOW_RUNNING, FIOW_GIVEN_UP)) {
+				s_abandoned = true;
+				s_gave_up = true;
 				LOG_MSG("DOS: gave up waiting for a file call after %u ms", FIOW_STOP_MS);
 			} else {
 				while (!j.done) OSSleepTicks(OSMicrosecondsToTicks(50));

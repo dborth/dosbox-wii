@@ -32,6 +32,9 @@ void FIOW_Run(const std::function<void()> &fn);
 void FIOW_RunInline(const std::function<void()> &fn);
 void FIOW_Drain(void);
 bool FIOW_Busy(void);
+bool FIOW_GaveUp(void);
+void FIOW_WaitIdleHost(void);
+bool FIOW_OnSdCard(const char * path);
 bool FIOW_OnWorker(void);
 void FIOW_NotOnWorker(void);
 void FIOW_SetJobError(Bit16u code);
@@ -54,6 +57,8 @@ template<class F> static inline bool FIOW_Call(bool hostio, F f) {
 #define FIOW_CALL(obj, ...) (__VA_ARGS__)
 static inline void FIOW_Drain(void) {}
 static inline bool FIOW_Busy(void) { return false; }
+static inline void FIOW_WaitIdleHost(void) {}
+static inline bool FIOW_OnSdCard(const char * /*path*/) { return false; }
 static inline bool FIOW_OnWorker(void) { return false; }
 static inline void FIOW_NotOnWorker(void) {}
 static inline void FIOW_AfterJob(void (*fn)(void)) { fn(); }

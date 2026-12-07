@@ -72,10 +72,11 @@ public:
 	virtual bool isRemote(void);
 	virtual bool isRemovable(void);
 	virtual Bits UnMount(void);
-	virtual bool HostIOOnly(void) { return true; }
+	virtual bool HostIOOnly(void) { return on_sdcard; }
 	const char* getBasedir() {return basedir;};
 protected:
 	char basedir[CROSS_LEN];
+	bool on_sdcard;
 private:
 	friend void DOS_Shell::CMD_SUBST(char* args);
 protected:
