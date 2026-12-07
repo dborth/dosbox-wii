@@ -29,6 +29,31 @@
 #include "dos_inc.h"
 #include "drives.h"
 #include "cross.h"
+#include "fio_worker.h"
+
+#if defined(__WIIU__)
+/* A call waiting on the worker keeps its file: a nested close leaves the delete to it */
+struct FiowHold {
+	DOS_File * f;
+	explicit FiowHold(DOS_File * x) : f(x) { f->fiow_hold++; }
+	~FiowHold() { if (--f->fiow_hold == 0 && f->fiow_zombie) delete f; }
+};
+#define FIOW_HOLD(f) FiowHold fiow_hold_(f)
+
+/* Takes the Files[] slot of an open or create waiting on the worker */
+class FiowReserved : public DOS_File {
+public:
+	bool Read(Bit8u * /*data*/,Bit16u * /*size*/) { return false; }
+	bool Write(Bit8u * /*data*/,Bit16u * /*size*/) { return false; }
+	bool Seek(Bit32u * /*pos*/,Bit32u /*type*/) { return false; }
+	bool Close() { return false; }
+	Bit16u GetInformation(void) { return 0; }
+	Bits RemoveRef() { return 1; }
+};
+static FiowReserved fiow_reserved;
+#else
+#define FIOW_HOLD(f)
+#endif
 
 #define DOS_FILESTART 4
 
@@ -218,7 +243,7 @@ bool DOS_ChangeDir(char const * const dir) {
 		return false;
 	}
 	
-	if (Drives[drive]->TestDir(fulldir)) {
+	if (FIOW_CALL(Drives[drive],Drives[drive]->TestDir(fulldir))) {
 		strcpy(Drives[drive]->curdir,fulldir);
 		return true;
 	} else {
@@ -235,10 +260,10 @@ bool DOS_MakeDir(char const * const dir) {
 		return false;
 	}
 	if (!DOS_MakeName(dir,fulldir,&drive)) return false;
-	if(Drives[drive]->MakeDir(fulldir)) return true;
+	if(FIOW_CALL(Drives[drive],Drives[drive]->MakeDir(fulldir))) return true;
 
 	/* Determine reason for failing */
-	if(Drives[drive]->TestDir(fulldir)) 
+	if(FIOW_CALL(Drives[drive],Drives[drive]->TestDir(fulldir))) 
 		DOS_SetError(DOSERR_ACCESS_DENIED);
 	else
 		DOS_SetError(DOSERR_PATH_NOT_FOUND);
@@ -253,7 +278,7 @@ bool DOS_RemoveDir(char const * const dir) {
 	Bit8u drive;char fulldir[DOS_PATHLENGTH];
 	if (!DOS_MakeName(dir,fulldir,&drive)) return false;
 	/* Check if exists */
-	if(!Drives[drive]->TestDir(fulldir)) {
+	if(!FIOW_CALL(Drives[drive],Drives[drive]->TestDir(fulldir))) {
 		DOS_SetError(DOSERR_PATH_NOT_FOUND);
 		return false;
 	}
@@ -265,7 +290,7 @@ bool DOS_RemoveDir(char const * const dir) {
 		return false;
 	}
 
-	if(Drives[drive]->RemoveDir(fulldir)) return true;
+	if(FIOW_CALL(Drives[drive],Drives[drive]->RemoveDir(fulldir))) return true;
 
 	/* Failed. We know it exists and it's not the current dir */
 	/* Assume non empty */
@@ -291,17 +316,17 @@ bool DOS_Rename(char const * const oldname,char const * const newname) {
 	}
 	/*Test if target exists => no access */
 	Bit16u attr;
-	if(Drives[drivenew]->GetFileAttr(fullnew,&attr)) {
+	if(FIOW_CALL(Drives[drivenew],Drives[drivenew]->GetFileAttr(fullnew,&attr))) {
 		DOS_SetError(DOSERR_ACCESS_DENIED);
 		return false;
 	}
 	/* Source must exist, check for path ? */
-	if (!Drives[driveold]->GetFileAttr( fullold, &attr ) ) {
+	if (!FIOW_CALL(Drives[driveold],Drives[driveold]->GetFileAttr( fullold, &attr )) ) {
 		DOS_SetError(DOSERR_FILE_NOT_FOUND);
 		return false;
 	}
 
-	if (Drives[drivenew]->Rename(fullold,fullnew)) return true;
+	if (FIOW_CALL(Drives[drivenew],Drives[drivenew]->Rename(fullold,fullnew))) return true;
 	/* If it still fails, which error should we give ? PATH NOT FOUND or EACCESS */
 	LOG(LOG_FILES,LOG_NORMAL)("Rename fails for %s to %s, no proper errorcode returned.",oldname,newname);
 	DOS_SetError(DOSERR_FILE_NOT_FOUND);
@@ -346,6 +371,7 @@ bool DOS_FindFirst(char * search,Bit16u attr,bool fcb_findfirst) {
 		return true;
 	}
    
+	FIOW_Drain();
 	if (Drives[drive]->FindFirst(dir,dta,fcb_findfirst)) return true;
 	
 	return false;
@@ -360,6 +386,7 @@ bool DOS_FindNext(void) {
 		DOS_SetError(DOSERR_NO_MORE_FILES); 
 		return false;
 	} 
+	FIOW_Drain();
 	if (Drives[i]->FindNext(dta)) return true;
 	return false;
 }
@@ -382,7 +409,9 @@ bool DOS_ReadFile(Bit16u entry,Bit8u * data,Bit16u * amount,bool fcb) {
 	}
 */
 	Bit16u toread=*amount;
-	bool ret=Files[handle]->Read(data,&toread);
+	DOS_File * f=Files[handle];
+	FIOW_HOLD(f);
+	bool ret=FIOW_CALL(f,f->Read(data,&toread));
 	*amount=toread;
 	return ret;
 }
@@ -404,7 +433,9 @@ bool DOS_WriteFile(Bit16u entry,Bit8u * data,Bit16u * amount,bool fcb) {
 	}
 */
 	Bit16u towrite=*amount;
-	bool ret=Files[handle]->Write(data,&towrite);
+	DOS_File * f=Files[handle];
+	FIOW_HOLD(f);
+	bool ret=FIOW_CALL(f,f->Write(data,&towrite));
 	*amount=towrite;
 	return ret;
 }
@@ -419,7 +450,9 @@ bool DOS_SeekFile(Bit16u entry,Bit32u * pos,Bit32u type,bool fcb) {
 		DOS_SetError(DOSERR_INVALID_HANDLE);
 		return false;
 	};
-	return Files[handle]->Seek(pos,type);
+	DOS_File * f=Files[handle];
+	FIOW_HOLD(f);
+	return FIOW_CALL(f,f->Seek(pos,type));
 }
 
 bool DOS_CloseFile(Bit16u entry, bool fcb) {
@@ -432,17 +465,27 @@ bool DOS_CloseFile(Bit16u entry, bool fcb) {
 		DOS_SetError(DOSERR_INVALID_HANDLE);
 		return false;
 	};
-	if (Files[handle]->IsOpen()) {
-		Files[handle]->Close();
+	DOS_File * f=Files[handle];
+	if (f->IsOpen()) {
+		FIOW_HOLD(f);
+		FIOW_CALL(f,f->Close());
 	}
 
 	DOS_PSP psp(dos.psp());
 	if (!fcb) psp.SetFileHandle(entry,0xff);
 
+#if defined(__WIIU__)
+	if (Files[handle]==f && f->RemoveRef()<=0) {
+		Files[handle]=0;
+		if (f->fiow_hold) f->fiow_zombie=true;
+		else delete f;
+	}
+#else
 	if (Files[handle]->RemoveRef()<=0) {
 		delete Files[handle];
 		Files[handle]=0;
 	}
+#endif
 	return true;
 }
 
@@ -470,7 +513,7 @@ static bool PathExists(char const * const name) {
 	*lead = 0;
 	Bit8u drive;char fulldir[DOS_PATHLENGTH];
 	if (!DOS_MakeName(temp,fulldir,&drive)) return false;
-	if(!Drives[drive]->TestDir(fulldir)) return false;
+	if(!FIOW_CALL(Drives[drive],Drives[drive]->TestDir(fulldir))) return false;
 	return true;
 }
 
@@ -508,7 +551,16 @@ bool DOS_CreateFile(char const * name,Bit16u attributes,Bit16u * entry,bool fcb)
 		DOS_SetError(DOSERR_ACCESS_DENIED);
 		return false;
 	}
+#if defined(__WIIU__)
+	DOS_File * nf=0;
+	Files[handle]=&fiow_reserved;
+	if (!fcb) psp.SetFileHandle(*entry,handle);
+	bool foundit=FIOW_CALL(Drives[drive],Drives[drive]->FileCreate(&nf,fullname,attributes));
+	Files[handle]=foundit?nf:0;
+	if (!foundit && !fcb) psp.SetFileHandle(*entry,0xff);
+#else
 	bool foundit=Drives[drive]->FileCreate(&Files[handle],fullname,attributes);
+#endif
 	if (foundit) { 
 		Files[handle]->SetDrive(drive);
 		Files[handle]->AddRef();
@@ -564,7 +616,16 @@ bool DOS_OpenFile(char const * name,Bit8u flags,Bit16u * entry,bool fcb) {
 	if (device) {
 		Files[handle]=new DOS_Device(*Devices[devnum]);
 	} else {
+#if defined(__WIIU__)
+		DOS_File * nf=0;
+		Files[handle]=&fiow_reserved;
+		if (!fcb) psp.SetFileHandle(*entry,handle);
+		exists=FIOW_CALL(Drives[drive],Drives[drive]->FileOpen(&nf,fullname,flags));
+		Files[handle]=exists?nf:0;
+		if (!exists && !fcb) psp.SetFileHandle(*entry,0xff);
+#else
 		exists=Drives[drive]->FileOpen(&Files[handle],fullname,flags);
+#endif
 		if (exists) Files[handle]->SetDrive(drive);
 	}
 	if (exists || device ) { 
@@ -573,7 +634,7 @@ bool DOS_OpenFile(char const * name,Bit8u flags,Bit16u * entry,bool fcb) {
 		return true;
 	} else {
 		//Test if file exists, but opened in read-write mode (and writeprotected)
-		if(((flags&3) != OPEN_READ) && Drives[drive]->FileExists(fullname))
+		if(((flags&3) != OPEN_READ) && FIOW_CALL(Drives[drive],Drives[drive]->FileExists(fullname)))
 			DOS_SetError(DOSERR_ACCESS_DENIED);
 		else {
 			if(!PathExists(name)) DOS_SetError(DOSERR_PATH_NOT_FOUND); 
@@ -642,7 +703,7 @@ bool DOS_UnlinkFile(char const * const name) {
 		return false;
 	}
 	if (!DOS_MakeName(name,fullname,&drive)) return false;
-	if(Drives[drive]->FileUnlink(fullname)){
+	if(FIOW_CALL(Drives[drive],Drives[drive]->FileUnlink(fullname))){
 		return true;
 	} else {
 		DOS_SetError(DOSERR_FILE_NOT_FOUND);
@@ -653,7 +714,7 @@ bool DOS_UnlinkFile(char const * const name) {
 bool DOS_GetFileAttr(char const * const name,Bit16u * attr) {
 	char fullname[DOS_PATHLENGTH];Bit8u drive;
 	if (!DOS_MakeName(name,fullname,&drive)) return false;
-	if (Drives[drive]->GetFileAttr(fullname,attr)) {
+	if (FIOW_CALL(Drives[drive],Drives[drive]->GetFileAttr(fullname,attr))) {
 		return true;
 	} else {
 		DOS_SetError(DOSERR_FILE_NOT_FOUND);
@@ -673,7 +734,7 @@ bool DOS_SetFileAttr(char const * const name,Bit16u /*attr*/)
 		DOS_SetError(DOSERR_ACCESS_DENIED);
 		return false;
 	}
-	return Drives[drive]->GetFileAttr(fullname,&attrTemp);
+	return FIOW_CALL(Drives[drive],Drives[drive]->GetFileAttr(fullname,&attrTemp));
 }
 
 bool DOS_Canonicalize(char const * const name,char * const big) {
@@ -695,7 +756,7 @@ bool DOS_GetFreeDiskSpace(Bit8u drive,Bit16u * bytes,Bit8u * sectors,Bit16u * cl
 		DOS_SetError(DOSERR_INVALID_DRIVE);
 		return false;
 	}
-	return Drives[drive]->AllocationInfo(bytes,sectors,clusters,free);
+	return FIOW_CALL(Drives[drive],Drives[drive]->AllocationInfo(bytes,sectors,clusters,free));
 }
 
 bool DOS_DuplicateEntry(Bit16u entry,Bit16u * newentry) {
@@ -1051,13 +1112,14 @@ Bit8u DOS_FCBRead(Bit16u seg,Bit16u offset,Bit16u recno) {
 	Bit32u pos=((cur_block*128)+cur_rec)*rec_size;
 	if (!DOS_SeekFile(fhandle,&pos,DOS_SEEK_SET,true)) return FCB_READ_NODATA; 
 	Bit16u toread=rec_size;
-	if (!DOS_ReadFile(fhandle,dos_copybuf,&toread,true)) return FCB_READ_NODATA;
+	Bit8u * copybuf=FIOW_CopyBuf();
+	if (!DOS_ReadFile(fhandle,copybuf,&toread,true)) return FCB_READ_NODATA;
 	if (toread==0) return FCB_READ_NODATA;
 	if (toread < rec_size) { //Zero pad copybuffer to rec_size
 		Bitu i = toread;
-		while(i < rec_size) dos_copybuf[i++] = 0;
+		while(i < rec_size) copybuf[i++] = 0;
 	}
-	MEM_BlockWrite(Real2Phys(dos.dta())+recno*rec_size,dos_copybuf,rec_size);
+	MEM_BlockWrite(Real2Phys(dos.dta())+recno*rec_size,copybuf,rec_size);
 	if (++cur_rec>127) { cur_block++;cur_rec=0; }
 	fcb.SetRecord(cur_block,cur_rec);
 	if (toread==rec_size) return FCB_SUCCESS;
@@ -1081,9 +1143,10 @@ Bit8u DOS_FCBWrite(Bit16u seg,Bit16u offset,Bit16u recno) {
 	fcb.GetRecord(cur_block,cur_rec);
 	Bit32u pos=((cur_block*128)+cur_rec)*rec_size;
 	if (!DOS_SeekFile(fhandle,&pos,DOS_SEEK_SET,true)) return FCB_ERR_WRITE; 
-	MEM_BlockRead(Real2Phys(dos.dta())+recno*rec_size,dos_copybuf,rec_size);
+	Bit8u * copybuf=FIOW_CopyBuf();
+	MEM_BlockRead(Real2Phys(dos.dta())+recno*rec_size,copybuf,rec_size);
 	Bit16u towrite=rec_size;
-	if (!DOS_WriteFile(fhandle,dos_copybuf,&towrite,true)) return FCB_ERR_WRITE;
+	if (!DOS_WriteFile(fhandle,copybuf,&towrite,true)) return FCB_ERR_WRITE;
 	Bit32u size;Bit16u date,time;
 	fcb.GetSizeDateTime(size,date,time);
 	if (pos+towrite>size) size=pos+towrite;
@@ -1111,7 +1174,7 @@ Bit8u DOS_FCBIncreaseSize(Bit16u seg,Bit16u offset) {
 	Bit32u pos=((cur_block*128)+cur_rec)*rec_size;
 	if (!DOS_SeekFile(fhandle,&pos,DOS_SEEK_SET,true)) return FCB_ERR_WRITE; 
 	Bit16u towrite=0;
-	if (!DOS_WriteFile(fhandle,dos_copybuf,&towrite,true)) return FCB_ERR_WRITE;
+	if (!DOS_WriteFile(fhandle,FIOW_CopyBuf(),&towrite,true)) return FCB_ERR_WRITE;
 	Bit32u size;Bit16u date,time;
 	fcb.GetSizeDateTime(size,date,time);
 	if (pos+towrite>size) size=pos+towrite;
@@ -1199,7 +1262,11 @@ bool DOS_FCBGetFileSize(Bit16u seg,Bit16u offset) {
 	fcb.GetName(shortname);
 	if (!DOS_OpenFile(shortname,OPEN_READ,&entry,true)) return false;
 	Bit32u size = 0;
-	Files[entry]->Seek(&size,DOS_SEEK_END);
+	{
+		DOS_File * f=Files[entry];
+		FIOW_HOLD(f);
+		FIOW_CALL(f,f->Seek(&size,DOS_SEEK_END));
+	}
 	DOS_CloseFile(entry,true);
 
 	Bit8u handle; Bit16u rec_size;
@@ -1275,7 +1342,7 @@ void DOS_FCBSetRandomRecord(Bit16u seg, Bit16u offset) {
 bool DOS_FileExists(char const * const name) {
 	char fullname[DOS_PATHLENGTH];Bit8u drive;
 	if (!DOS_MakeName(name,fullname,&drive)) return false;
-	return Drives[drive]->FileExists(fullname);
+	return FIOW_CALL(Drives[drive],Drives[drive]->FileExists(fullname));
 }
 
 bool DOS_GetAllocationInfo(Bit8u drive,Bit16u * _bytes_sector,Bit8u * _sectors_cluster,Bit16u * _total_clusters) {
@@ -1286,7 +1353,7 @@ bool DOS_GetAllocationInfo(Bit8u drive,Bit16u * _bytes_sector,Bit8u * _sectors_c
 		return false;
 	}
 	Bit16u _free_clusters;
-	Drives[drive]->AllocationInfo(_bytes_sector,_sectors_cluster,_total_clusters,&_free_clusters);
+	FIOW_CALL(Drives[drive],Drives[drive]->AllocationInfo(_bytes_sector,_sectors_cluster,_total_clusters,&_free_clusters));
 	SegSet16(ds,RealSeg(dos.tables.mediaid));
 	reg_bx=RealOff(dos.tables.mediaid+drive*9);
 	return true;
@@ -1311,12 +1378,14 @@ bool DOS_GetFileDate(Bit16u entry, Bit16u* otime, Bit16u* odate) {
 		DOS_SetError(DOSERR_INVALID_HANDLE);
 		return false;
 	};
-	if (!Files[handle]->UpdateDateTimeFromHost()) {
+	DOS_File * f=Files[handle];
+	FIOW_HOLD(f);
+	if (!FIOW_CALL(f,f->UpdateDateTimeFromHost())) {
 		DOS_SetError(DOSERR_INVALID_HANDLE);
 		return false; 
 	}
-	*otime = Files[handle]->time;
-	*odate = Files[handle]->date;
+	*otime = f->time;
+	*odate = f->date;
 	return true;
 }
 

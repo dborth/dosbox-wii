@@ -58,6 +58,9 @@ static INLINE PhysPt CALLBACK_GetBase(void) {
 Bitu CALLBACK_Allocate();
 
 void CALLBACK_Idle(void);
+#if defined(__WIIU__)
+void CALLBACK_IdleTick(void);
+#endif
 
 
 void CALLBACK_RunRealInt(Bit8u intnum);

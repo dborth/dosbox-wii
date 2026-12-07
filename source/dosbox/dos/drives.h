@@ -72,6 +72,7 @@ public:
 	virtual bool isRemote(void);
 	virtual bool isRemovable(void);
 	virtual Bits UnMount(void);
+	virtual bool HostIOOnly(void) { return true; }
 	const char* getBasedir() {return basedir;};
 protected:
 	char basedir[CROSS_LEN];
@@ -434,6 +435,7 @@ public:
 	virtual bool TestDir(char * dir);
 	virtual bool RemoveDir(char * dir);
 	virtual bool MakeDir(char * dir);
+	virtual bool HostIOOnly(void) { return false; }
 private:
 	char overlaydir[CROSS_LEN];
 	bool optimize_cache_v1;

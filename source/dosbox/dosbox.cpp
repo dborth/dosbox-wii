@@ -38,6 +38,7 @@
 #include "cross.h"
 #include "programs.h"
 #include "support.h"
+#include "fio_worker.h"
 #include "mapper.h"
 #include "bios_disk.h"
 #include "ints/int10.h"
@@ -327,6 +328,7 @@ void DOSBOX_SetNormalLoop() {
 }
 
 void DOSBOX_RunMachine(void){
+	FIOW_NotOnWorker();
 	Bitu ret;
 	do {
 		ret=(*loop)();

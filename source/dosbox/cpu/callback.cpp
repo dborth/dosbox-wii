@@ -24,6 +24,9 @@
 #include "callback.h"
 #include "mem.h"
 #include "cpu.h"
+#if defined(__WIIU__)
+#include "pic.h"
+#endif
 
 /* CallBack are located at 0xF000:0x1000  (see CB_SEG and CB_SOFFSET in callback.h)
    And they are 16 bytes each and you can define them to behave in certain ways like a
@@ -34,6 +37,9 @@ CallBack_Handler CallBack_Handlers[CB_MAX];
 char* CallBack_Description[CB_MAX];
 
 static Bitu call_stop,call_idle,call_default;
+#if defined(__WIIU__)
+static Bitu call_idletick,idletick_start;
+#endif
 Bitu call_priv_io;
 
 static Bitu illegal_handler(void) {
@@ -83,6 +89,32 @@ void CALLBACK_Idle(void) {
 	if (!CPU_CycleAutoAdjust && CPU_Cycles>0)
 		CPU_Cycles=0;
 }
+
+#if defined(__WIIU__)
+static Bitu idletick_handler(void) {
+	if (PIC_Ticks!=idletick_start) return CBRET_STOP;
+	CPU_IODelayRemoved += CPU_Cycles;
+	CPU_Cycles=0;
+	return CBRET_NONE;
+}
+
+/* Runs the machine up to the next PIC tick, the rest of the current tick counted as idle */
+void CALLBACK_IdleTick(void) {
+	Bitu oldIF=GETFLAG(IF);
+	SETFLAGBIT(IF,true);
+	Bit16u oldcs=SegValue(cs);
+	Bit32u oldeip=reg_eip;
+	SegSet16(cs,CB_SEG);
+	reg_eip=CB_SOFFSET+call_idletick*CB_SIZE;
+	Bitu oldstart=idletick_start;
+	idletick_start=PIC_Ticks;
+	DOSBOX_RunMachine();
+	idletick_start=oldstart;
+	reg_eip=oldeip;
+	SegSet16(cs,oldcs);
+	SETFLAGBIT(IF,oldIF);
+}
+#endif
 
 static Bitu default_handler(void) {
 	LOG(LOG_CPU,LOG_ERROR)("Illegal Unhandled Interrupt Called %X",lastint);
@@ -668,6 +700,18 @@ void CALLBACK_Init(Section* /*sec*/) {
 	phys_writeb(CALLBACK_PhysPointer(call_idle)+12,0xFE);
 	phys_writeb(CALLBACK_PhysPointer(call_idle)+13,0x38);
 	phys_writew(CALLBACK_PhysPointer(call_idle)+14,(Bit16u)call_idle);
+
+#if defined(__WIIU__)
+	/* callback; jmp back to it */
+	call_idletick=CALLBACK_Allocate();
+	CallBack_Handlers[call_idletick]=idletick_handler;
+	CALLBACK_SetDescription(call_idletick,"idle tick");
+	phys_writeb(CALLBACK_PhysPointer(call_idletick)+0,0xFE);
+	phys_writeb(CALLBACK_PhysPointer(call_idletick)+1,0x38);
+	phys_writew(CALLBACK_PhysPointer(call_idletick)+2,(Bit16u)call_idletick);
+	phys_writeb(CALLBACK_PhysPointer(call_idletick)+4,0xEB);
+	phys_writeb(CALLBACK_PhysPointer(call_idletick)+5,0xFA);
+#endif
 
 	/* Default handlers for unhandled interrupts that have to be non-null */
 	call_default=CALLBACK_Allocate();

@@ -78,6 +78,7 @@ public:
 	virtual void	AddRef()					{ refCtr++; };
 	virtual Bits	RemoveRef()					{ return --refCtr; };
 	virtual bool	UpdateDateTimeFromHost()	{ return true; }
+	virtual bool	HostIOOnly()				{ return false; }
 	void SetDrive(Bit8u drv) { hdrive=drv;}
 	Bit8u GetDrive(void) { return hdrive;}
 	Bit32u flags;
@@ -87,6 +88,10 @@ public:
 	Bits refCtr;
 	bool open;
 	char* name;
+#if defined(__WIIU__)
+	int fiow_hold = 0;
+	bool fiow_zombie = false;
+#endif
 /* Some Device Specific Stuff */
 private:
 	Bit8u hdrive;
@@ -130,6 +135,7 @@ public:
 	bool Close();
 	Bit16u GetInformation(void);
 	bool UpdateDateTimeFromHost(void);   
+	bool HostIOOnly(void) { return true; }
 	void FlagReadOnlyMedium(void);
 	void Flush(void);
 	FILE * fhandle; //todo handle this properly
@@ -260,6 +266,7 @@ public:
 	virtual bool isRemote(void)=0;
 	virtual bool isRemovable(void)=0;
 	virtual Bits UnMount(void)=0;
+	virtual bool HostIOOnly(void) { return false; }
 
 	char * GetInfo(void);
 	char curdir[DOS_PATHLENGTH];
