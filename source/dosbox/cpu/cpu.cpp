@@ -2579,7 +2579,7 @@ public:
 			const char *pse = section->Get_string("enable pse");
 			if (!strcmp(pse,"pse")) enable_pse = true;
 			else if (!strcmp(pse,"none") || !strcmp(pse,"false")) enable_pse = false;
-			else enable_pse = (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMSLOW);
+			else enable_pse = (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMSLOW && CPU_ArchitectureType != CPU_ARCHTYPE_MIXED);
 		}
 		do_pse = false;
 		cpu.cr4 = 0;

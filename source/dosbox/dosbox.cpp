@@ -487,7 +487,7 @@ void DOSBOX_Init(void) {
 	const char* pse_values[] = { "auto", "pse", "none", 0};
 	Pstring = secprop->Add_string("enable pse",Property::Changeable::OnlyAtStart,"auto");
 	Pstring->Set_values(pse_values);
-	Pstring->Set_help("Pentium PSE (4MB pages) support: auto = on for pentium cputype, pse = force on, none = off. Win9x kernels require this.");
+	Pstring->Set_help("Pentium PSE (4MB pages) support: auto = on for cputype=pentium_slow only, pse = force on, none = off. Win9x kernels require this.");
 
 
 	Pmulti_remain = secprop->Add_multiremain("cycles",Property::Changeable::Always," ");
