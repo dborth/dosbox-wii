@@ -56,10 +56,11 @@ static inline void GOV_CoreLeave(void) {
 #define GOV_CHECK() GOV_Check()
 #define GOV_FIRST_SLICE() do { if (gov_on) GOV_FirstSlice(); } while (0)
 #define GOV_HALT() (gov_halts = gov_halts + 1)
+bool FIOW_OnWorker(void);
 struct GovIoScope {
 	OSTime t0;
 	GovIoScope() : t0(OSGetSystemTime()) {}
-	~GovIoScope() { gov_io_ticks += (Bit64u)(OSGetSystemTime() - t0); }
+	~GovIoScope() { if (!FIOW_OnWorker()) gov_io_ticks += (Bit64u)(OSGetSystemTime() - t0); }
 };
 #define GOV_IO_SCOPE() GovIoScope gov_io_scope
 #else
