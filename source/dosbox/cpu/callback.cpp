@@ -150,25 +150,38 @@ void CALLBACK_RunRealInt(Bit8u intnum) {
 	SegSet16(cs,oldcs);
 }
 
+template <Bit32u FLAG>
+static INLINE void CALLBACK_SET_FLAG(bool val) {
+	Bit32u tempf;
+	const bool pm = cpu.pmode && !(reg_flags & FLAG_VM);
+	if (pm) {
+		if (cpu.stack.big)	tempf = mem_readd(SegPhys(ss)+reg_esp+8);
+		else			tempf = mem_readw(SegPhys(ss)+reg_sp+4);
+	} else {
+		if (cpu.stack.big)	tempf = real_readd(SegValue(ss),reg_esp+8);
+		else			tempf = real_readw(SegValue(ss),reg_sp+4);
+	}
+	if (val) tempf |= FLAG;
+	else tempf &= ~FLAG;
+	if (pm) {
+		if (cpu.stack.big)	mem_writed(SegPhys(ss)+reg_esp+8,tempf);
+		else			mem_writew(SegPhys(ss)+reg_sp+4,(Bit16u)tempf);
+	} else {
+		if (cpu.stack.big)	real_writed(SegValue(ss),reg_esp+8,tempf);
+		else			real_writew(SegValue(ss),reg_sp+4,(Bit16u)tempf);
+	}
+}
+
 void CALLBACK_SZF(bool val) {
-	Bit16u tempf = mem_readw(SegPhys(ss)+reg_sp+4);
-	if (val) tempf |= FLAG_ZF;
-	else tempf &= ~FLAG_ZF;
-	mem_writew(SegPhys(ss)+reg_sp+4,tempf);
+	CALLBACK_SET_FLAG<FLAG_ZF>(val);
 }
 
 void CALLBACK_SCF(bool val) {
-	Bit16u tempf = mem_readw(SegPhys(ss)+reg_sp+4);
-	if (val) tempf |= FLAG_CF;
-	else tempf &= ~FLAG_CF;
-	mem_writew(SegPhys(ss)+reg_sp+4,tempf);
+	CALLBACK_SET_FLAG<FLAG_CF>(val);
 }
 
 void CALLBACK_SIF(bool val) {
-	Bit16u tempf = mem_readw(SegPhys(ss)+reg_sp+4);
-	if (val) tempf |= FLAG_IF;
-	else tempf &= ~FLAG_IF;
-	mem_writew(SegPhys(ss)+reg_sp+4,tempf);
+	CALLBACK_SET_FLAG<FLAG_IF>(val);
 }
 
 void CALLBACK_SetDescription(Bitu nr, const char* descr) {
