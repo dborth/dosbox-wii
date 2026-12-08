@@ -37,7 +37,7 @@
 #define MAX_LINKS	((MAX_MEMORY*1024/4)+4096)
 #else
 #define SAFE_MEMORY	32
-#define MAX_MEMORY	64
+#define MAX_MEMORY	132
 #define MAX_PAGE_ENTRIES (MAX_MEMORY*1024*1024/4096)
 #define LFB_PAGES	512
 #define MAX_LINKS	((MAX_MEMORY*1024/4)+4096)		//Hopefully enough
@@ -630,8 +630,7 @@ HostPt GetMemBase(void) { return MemBase; }
 
 /* Guest RAM and its page tables are taken once, at the largest size this
  * platform allows, and kept across restarts (see keepalloc.h). A smaller
- * memsize just uses the front of them. 63 MB on Wii U ("max 63 to solve
- * problems with certain xms handlers"), MAX_MEMORY on Wii. */
+ * memsize just uses the front of them. 131 MB on Wii U, MAX_MEMORY on Wii. */
 #ifdef HW_RVL
 #define MEM_LARGEST_MB	MAX_MEMORY
 #else

@@ -123,12 +123,20 @@ static INLINE bool InvalidHandle(Bitu handle) {
 	return (!handle || (handle>=XMS_HANDLES) || xms_handles[handle].free);
 }
 
-Bitu XMS_QueryFreeMemory(Bit16u& largestFree, Bit16u& totalFree) {
+Bitu XMS_QueryFreeMemoryAny(Bit32u& largestFree, Bit32u& totalFree) {
 	/* Scan the tree for free memory and find largest free block */
-	totalFree=(Bit16u)(MEM_FreeTotal()*4);
-	largestFree=(Bit16u)(MEM_FreeLargest()*4);
+	totalFree=(Bit32u)(MEM_FreeTotal()*4);
+	largestFree=(Bit32u)(MEM_FreeLargest()*4);
 	if (!totalFree) return XMS_OUT_OF_SPACE;
 	return 0;
+}
+
+Bitu XMS_QueryFreeMemory(Bit16u& largestFree, Bit16u& totalFree) {
+	Bit32u largest, total;
+	Bitu result = XMS_QueryFreeMemoryAny(largest, total);
+	largestFree = (Bit16u)(largest > 0xffff ? 0xffff : largest);
+	totalFree = (Bit16u)(total > 0xffff ? 0xffff : total);
+	return result;
 }
 
 Bitu XMS_AllocateMemory(Bitu size, Bit16u& handle) {	// size = kb
@@ -388,9 +396,12 @@ Bitu XMS_Handler(void) {
 		reg_bl=UMB_NO_BLOCKS_AVAILABLE;
 		break;
 	case XMS_QUERY_ANY_FREE_MEMORY:								/* 88 */
-		reg_bl = XMS_QueryFreeMemory(reg_ax,reg_dx);
-		reg_eax &= 0xffff;
-		reg_edx &= 0xffff;
+		{
+			Bit32u largest, total;
+			reg_bl = XMS_QueryFreeMemoryAny(largest, total);
+			reg_eax = largest;
+			reg_edx = total;
+		}
 		reg_ecx = (MEM_TotalPages()*MEM_PAGESIZE)-1;			// highest known physical memory address
 		break;
 	case XMS_GET_EMB_HANDLE_INFORMATION_EXT: {					/* 8e */
