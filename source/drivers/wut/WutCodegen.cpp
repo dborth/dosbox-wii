@@ -23,12 +23,11 @@ namespace {
 	int32_t  codegenCore   = -1;
 	int32_t  pinnedCore    = -1;
 
-	// Watermark for the currently-open write window. nullptr/nullptr
-	// means "nothing marked dirty yet this window" - deliberately not
-	// (base,base) or any real address, so a single MarkDirty call at
-	// the very start of the arena is never mistaken for "empty".
-	uint8_t* dirtyLo = nullptr;
-	uint8_t* dirtyHi = nullptr;
+	const int DIRTY_MAX = 16;
+	const size_t DIRTY_GAP = 64;
+	uint8_t* dirtyLo[DIRTY_MAX];
+	uint8_t* dirtyHi[DIRTY_MAX];
+	int      dirtyN = 0;
 }
 
 uint32_t * WutCodegenAcquire(size_t wanted) {
@@ -77,23 +76,41 @@ void WutCodegenMarkDirty(const void * p, size_t n) {
 
 	uint8_t * lo = (uint8_t *)p;
 	uint8_t * hi = lo + n;
-	if (!dirtyLo || lo < dirtyLo) dirtyLo = lo;
-	if (!dirtyHi || hi > dirtyHi) dirtyHi = hi;
+	for (int i = 0; i < dirtyN; i++) {
+		if (lo <= dirtyHi[i] + DIRTY_GAP && hi + DIRTY_GAP >= dirtyLo[i]) {
+			if (lo < dirtyLo[i]) dirtyLo[i] = lo;
+			if (hi > dirtyHi[i]) dirtyHi[i] = hi;
+			return;
+		}
+	}
+	if (dirtyN < DIRTY_MAX) {
+		dirtyLo[dirtyN] = lo;
+		dirtyHi[dirtyN] = hi;
+		dirtyN++;
+		return;
+	}
+	int best = 0;
+	size_t bestGrow = (size_t)-1;
+	for (int i = 0; i < dirtyN; i++) {
+		uint8_t * nl = lo < dirtyLo[i] ? lo : dirtyLo[i];
+		uint8_t * nh = hi > dirtyHi[i] ? hi : dirtyHi[i];
+		size_t grow = (size_t)(nh - nl) - (size_t)(dirtyHi[i] - dirtyLo[i]);
+		if (grow < bestGrow) { bestGrow = grow; best = i; }
+	}
+	if (lo < dirtyLo[best]) dirtyLo[best] = lo;
+	if (hi > dirtyHi[best]) dirtyHi[best] = hi;
 }
 
 void WutCodegenEndWrite() {
 	if (!codegenBase) return;
 	if (--writeDepth > 0) return;
-	if (dirtyHi > dirtyLo) {
-		DCStoreRange(dirtyLo, (uint32_t)(dirtyHi - dirtyLo));
-	}
+	for (int i = 0; i < dirtyN; i++)
+		DCStoreRange(dirtyLo[i], (uint32_t)(dirtyHi[i] - dirtyLo[i]));
 	OSSwitchSecCodeGenMode(CODEGEN_R_X);
-	if (dirtyHi > dirtyLo) {
-		ICInvalidateRange(dirtyLo, (uint32_t)(dirtyHi - dirtyLo));
-	}
+	for (int i = 0; i < dirtyN; i++)
+		ICInvalidateRange(dirtyLo[i], (uint32_t)(dirtyHi[i] - dirtyLo[i]));
 	asm volatile("isync" ::: "memory");
-	dirtyLo = nullptr;
-	dirtyHi = nullptr;
+	dirtyN = 0;
 }
 
 // Codegen interface (drivers/Codegen.h) on top of the functions above

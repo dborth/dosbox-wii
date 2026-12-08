@@ -17,10 +17,11 @@
 namespace {
 	int       writeDepth = 0;
 
-	// Watermark for the open write window. nullptr/nullptr means nothing
-	// has been marked dirty yet this window.
-	uint8_t * dirtyLo = nullptr;
-	uint8_t * dirtyHi = nullptr;
+	const int DIRTY_MAX = 16;
+	const size_t DIRTY_GAP = 64;
+	uint8_t * dirtyLo[DIRTY_MAX];
+	uint8_t * dirtyHi[DIRTY_MAX];
+	int       dirtyN = 0;
 
 	const uintptr_t CACHE_LINE = 32;
 
@@ -63,19 +64,33 @@ void Codegen::markDirty(const void * p, size_t n)
 
 	uint8_t * lo = (uint8_t *)p;
 	uint8_t * hi = lo + n;
-	if (!dirtyLo || lo < dirtyLo) dirtyLo = lo;
-	if (!dirtyHi || hi > dirtyHi) dirtyHi = hi;
+	for (int i = 0; i < dirtyN; i++) {
+		if (lo <= dirtyHi[i] + DIRTY_GAP && hi + DIRTY_GAP >= dirtyLo[i]) {
+			if (lo < dirtyLo[i]) dirtyLo[i] = lo;
+			if (hi > dirtyHi[i]) dirtyHi[i] = hi;
+			return;
+		}
+	}
+	if (dirtyN < DIRTY_MAX) {
+		dirtyLo[dirtyN] = lo;
+		dirtyHi[dirtyN] = hi;
+		dirtyN++;
+		return;
+	}
+	for (int i = 0; i < dirtyN; i++)
+		flushRange(dirtyLo[i], dirtyHi[i]);
+	dirtyLo[0] = lo;
+	dirtyHi[0] = hi;
+	dirtyN = 1;
 }
 
 void Codegen::endWrite()
 {
 	if (writeDepth == 0 || --writeDepth > 0) return;
 
-	if (dirtyHi > dirtyLo)
-		flushRange(dirtyLo, dirtyHi);
-
-	dirtyLo = nullptr;
-	dirtyHi = nullptr;
+	for (int i = 0; i < dirtyN; i++)
+		flushRange(dirtyLo[i], dirtyHi[i]);
+	dirtyN = 0;
 }
 
 bool Codegen::isPlainMemory()
