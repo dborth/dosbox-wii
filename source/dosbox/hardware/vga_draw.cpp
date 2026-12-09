@@ -750,6 +750,8 @@ void VGA_DirtyCursorTouch(void) {
 	if (vga_dirty_track) vd_rows_add(vd_cur_y0, vd_cur_y1);
 }
 
+void VGA_DirtyFullFrame(void) { vd_key.valid = false; }
+
 static bool vd_frame_begin(void) {
 	if (!vga_dirty_track) return false;
 	vd_rows_add(vd_cur_y0, vd_cur_y1);
@@ -1724,6 +1726,9 @@ void VGA_KillDrawing(void) {
 
 void VGA_SetOverride(bool vga_override) {
 	if (vga.draw.vga_override!=vga_override) {
+#if defined(__WIIU__)
+		vd_key.valid = false;
+#endif
 		
 		if (vga_override) {
 			VGA_KillDrawing();

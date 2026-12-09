@@ -30,5 +30,6 @@ static inline void VGA_DirtyMark(Bit32u off, Bit32u len) {
 void VGA_DirtyUpdateTracking(void);
 void VGA_DirtyRearm(void);
 void VGA_DirtyCursorTouch(void);
+void VGA_DirtyFullFrame(void);
 #endif
 #endif
