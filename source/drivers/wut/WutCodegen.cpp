@@ -103,7 +103,7 @@ void WutCodegenMarkDirty(const void * p, size_t n) {
 
 void WutCodegenEndWrite() {
 	if (!codegenBase) return;
-	if (--writeDepth > 0) return;
+	if (writeDepth == 0 || --writeDepth > 0) return;
 	for (int i = 0; i < dirtyN; i++)
 		DCStoreRange(dirtyLo[i], (uint32_t)(dirtyHi[i] - dirtyLo[i]));
 	OSSwitchSecCodeGenMode(CODEGEN_R_X);
