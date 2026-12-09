@@ -1730,6 +1730,8 @@ static void gx2_lfb_quad_draw(const VoodooBatch *b) {
     s_boundTex1 = NULL; s_boundSm1 = 0;
 }
 
+static bool s_flushForUnderlay = false;
+
 static bool gx2_flush_batches(bool frame_end) {
     if (!gx2.initialized) return false;
     if (!gx2_foreground()) {
@@ -1741,7 +1743,8 @@ static bool gx2_flush_batches(bool frame_end) {
     }
 
     static unsigned int s_lfbFoldSw = ~0u;
-    if (!frame_end && gx2.vertexCount && s_lfbFoldSw != gx2.swapCount) {
+    if (!frame_end && !s_flushForUnderlay && gx2.vertexCount &&
+        s_lfbFoldSw != gx2.swapCount) {
         s_lfbFoldSw = gx2.swapCount;
         const size_t fmb =
             (size_t)gx2.lfbBackH * (gx2.lfbBackW / 8 + 1);
@@ -3518,7 +3521,11 @@ static void gx2_lfb_underlay(unsigned int idx) {
                gx2.lfbShad[idx].csMask &&
                gx2.lfbShad[idx].csPitch == (int)gx2.lfbBackW;
     if (gpu && s_lfbDrawTag > 255) {
-        if (gx2.vertexCount > 0) gx2_flush_batches(false);
+        if (gx2.vertexCount > 0) {
+            s_flushForUnderlay = true;
+            gx2_flush_batches(false);
+            s_flushForUnderlay = false;
+        }
         gx2_lfb_sync(cbuf);
         for (int i = 0; i < 3; i++) {
             if (!gx2.lfbShad[i].csMask) continue;
@@ -3594,7 +3601,11 @@ static void gx2_lfb_underlay(unsigned int idx) {
         memset(gx2.lfbShad[idx].dmask + (size_t)dy0 * mstride, 0,
                (size_t)(dy1 - dy0 + 1) * mstride);
     } else {
-        if (gx2.vertexCount > 0) gx2_flush_batches(false);
+        if (gx2.vertexCount > 0) {
+            s_flushForUnderlay = true;
+            gx2_flush_batches(false);
+            s_flushForUnderlay = false;
+        }
         gx2_lfb_sync(cbuf);
         gx2_lfb_composite(cbuf, idx,
                           gx2.lfbShad[idx].cs,
