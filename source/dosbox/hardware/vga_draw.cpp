@@ -1152,6 +1152,7 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 		PIC_RemoveEvents(VGA_VerticalTimer);
 		PIC_RemoveEvents(VGA_PanningLatch);
 		PIC_RemoveEvents(VGA_DisplayStartLatch);
+		vga.draw.resizing=false;
 		return;
 	}
 	// set the drawing mode
@@ -1313,8 +1314,10 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 	LOG(LOG_VGA,LOG_NORMAL)("v total %d end %d blank (%d/%d) retrace (%d/%d)",
 		vtotal, vdend, vbstart, vbend, vrstart, vrend );
 #endif
-	if (!htotal) return;
-	if (!vtotal) return;
+	if (!htotal || !vtotal) {
+		vga.draw.resizing=false;
+		return;
+	}
 	
 	// The screen refresh frequency
 	fps=(double)clock/(vtotal*htotal);
