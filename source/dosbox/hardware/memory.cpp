@@ -672,8 +672,9 @@ public:
 		memset(&memory,0,sizeof(memory));	/* first boot state (lfb, links, a20) */
 		/* Zeroed: the guest expects cleared memory, and on a restart this
 		 * is last run's RAM */
-		MemBase = (Bit8u*)Keep_Get(guest_ram,(size_t)memsize*1024*1024,(size_t)MEM_LARGEST_MB*1024*1024,true);
+		MemBase = (Bit8u*)Keep_Get(guest_ram,(size_t)memsize*1024*1024 + 4,(size_t)MEM_LARGEST_MB*1024*1024 + 4,true);
 		if (!MemBase) E_Exit("Can't allocate main memory of %d MB",memsize);
+		memset((void*)(MemBase+memsize*1024*1024),0xFF,4);
 		memory.pages = (memsize*1024*1024)/4096;
 		/* The data for the different page information blocks */
 		memory.phandlers=phandlers_store;
