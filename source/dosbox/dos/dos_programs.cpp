@@ -1568,6 +1568,12 @@ public:
 			imageDisk * newImage = new imageDisk(newDisk, temp_line.c_str(), imagesize, hdd);
 
 			if (hdd) newImage->Set_Geometry(sizes[2],sizes[3],sizes[1],sizes[0]);
+			fatDrive *fd = dynamic_cast<fatDrive*>(Drives[drive - '0']);
+			if (imageDiskList[drive - '0'] != NULL && fd && fd->loadedDisk == imageDiskList[drive - '0']) {
+				delete newImage;
+				WriteOut("imgmount: drive %c: uses disk %c (IMGMOUNT -u %c first)\n", 'A' + (drive - '0'), drive, 'A' + (drive - '0'));
+				return;
+			}
 			if(imageDiskList[drive - '0'] != NULL) {
 #if C_IDE
 				if ((drive - '0') >= 2) IDE_Hard_Disk_Detach(drive - '0');
