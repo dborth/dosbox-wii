@@ -22,8 +22,19 @@
 
 extern Bit64s CPU_IODelayBanked;
 
+#if defined(__WIIU__) || defined(HW_RVL)
 #if defined(__WIIU__)
 #include <coreinit/time.h>
+bool FIOW_OnWorker(void);
+#else
+#include <ogc/lwp_watchdog.h>
+#include <unistd.h>
+typedef s64 OSTime;
+static inline OSTime OSGetSystemTime(void) { return (OSTime)gettime(); }
+#define OSMicrosecondsToTicks(us) microsecs_to_ticks(us)
+static inline void OSSleepTicks(OSTime t) { usleep((useconds_t)ticks_to_microsecs(t)); }
+#include "fio_worker.h"
+#endif
 
 extern int gov_on;
 extern Bit32u gov_next_check;
@@ -56,7 +67,6 @@ static inline void GOV_CoreLeave(void) {
 #define GOV_CHECK() GOV_Check()
 #define GOV_FIRST_SLICE() do { if (gov_on) GOV_FirstSlice(); } while (0)
 #define GOV_HALT() (gov_halts = gov_halts + 1)
-bool FIOW_OnWorker(void);
 struct GovIoScope {
 	OSTime t0;
 	GovIoScope() : t0(OSGetSystemTime()) {}
