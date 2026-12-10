@@ -19,8 +19,10 @@
 #include "dosbox.h"
 #include "governor.h"
 
+#if defined(__WIIU__) || defined(HW_RVL)
 #if defined(__WIIU__)
 #include <coreinit/thread.h>
+#endif
 #include "cpu.h"
 #include "setup.h"
 #include "control.h"
