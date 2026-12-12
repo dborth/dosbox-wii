@@ -158,6 +158,7 @@ static struct {
 
 
 #include "core_dynrec/cache.h"
+#include "core_dynrec_nested.h"
 
 #define X86			0x01
 #define X86_64		0x02
@@ -183,6 +184,18 @@ static inline bool cache_lin_mismatch(CacheBlockDynRec *block, Bitu lin) {
 	block->Clear();
 	return true;
 }
+
+void CPU_Core_Dynrec_NestedSave(DynrecNestedKeep &k) {
+	k.running = (void *)cache.block.running;
+	memcpy(k.protected_regs, core_dynrec.protected_regs, sizeof(k.protected_regs));
+}
+
+void CPU_Core_Dynrec_NestedRestore(const DynrecNestedKeep &k) {
+	cache.block.running = (CacheBlockDynRec *)k.running;
+	memcpy(core_dynrec.protected_regs, k.protected_regs, sizeof(k.protected_regs));
+}
+
+typedef char dynrec_nested_keep_size_check[(sizeof(((DynrecNestedKeep*)0)->protected_regs) == sizeof(core_dynrec.protected_regs)) ? 1 : -1];
 
 CacheBlockDynRec * LinkBlocks(BlockReturn ret) {
 	CacheBlockDynRec * block=NULL;

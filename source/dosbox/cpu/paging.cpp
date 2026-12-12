@@ -24,6 +24,7 @@
 #include "dosbox.h"
 #include "mem.h"
 #include "paging.h"
+#include "core_dynrec_nested.h"
 #include "callback.h"
 #include "regs.h"
 #include "lazyflags.h"
@@ -251,6 +252,13 @@ void PAGING_PageFault(PhysPt lin_addr,Bitu page_addr,Bitu faultcode) {
 		PFJitScopeClear()  : old(drc_jit_active) { drc_jit_active=0; }
 		~PFJitScopeClear() { drc_jit_active=old; }
 	} _jit_scope_clear;
+#if (C_DYNREC)
+	struct PFDynrecKeep {
+		DynrecNestedKeep k;
+		PFDynrecKeep() { CPU_Core_Dynrec_NestedSave(k); }
+		~PFDynrecKeep() { CPU_Core_Dynrec_NestedRestore(k); }
+	} _dynrec_keep;
+#endif
 	/* Save the state of the cpu cores */
 	LazyFlags old_lflags;
 	memcpy(&old_lflags,&lflags,sizeof(LazyFlags));
