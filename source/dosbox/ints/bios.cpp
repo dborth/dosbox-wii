@@ -2432,6 +2432,7 @@ public:
 static BIOS* test;
 
 void BIOS_Destroy(Section* /*sec*/){
+	BIOS_ShutdownDisks();
 #if C_PNPBIOS
 	ISA_PNP_FreeAllSysNodeDevs();
 #endif

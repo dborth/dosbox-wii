@@ -987,3 +987,20 @@ bool DOSBOX_WarmReboot(void) {
 	PIC_AddEvent(WarmRebootReset,0.001f,0);
 	return true;
 }
+
+void BIOS_ShutdownDisks(void) {
+	for (Bitu i=0;i<MAX_DISK_IMAGES;i++) {
+		imageDisk * dsk=imageDiskList[i];
+		if (!dsk) continue;
+		for (Bitu j=i;j<MAX_DISK_IMAGES;j++) if (imageDiskList[j]==dsk) imageDiskList[j]=NULL;
+		for (Bitu j=0;j<MAX_SWAPPABLE_DISKS;j++) if (diskSwap[j]==dsk) diskSwap[j]=NULL;
+		delete dsk;
+	}
+	for (Bitu i=0;i<MAX_SWAPPABLE_DISKS;i++) {
+		imageDisk * dsk=diskSwap[i];
+		if (!dsk) continue;
+		for (Bitu j=i;j<MAX_SWAPPABLE_DISKS;j++) if (diskSwap[j]==dsk) diskSwap[j]=NULL;
+		delete dsk;
+	}
+	booted_drive=0xff;
+}
