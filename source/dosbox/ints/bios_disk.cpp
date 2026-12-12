@@ -36,6 +36,138 @@
 #include "pic.h"
 #include "int10.h"
 #include "fio_worker.h"
+#include "keepalloc.h"
+#include <stdint.h>
+
+#ifdef HW_RVL
+#define DISKCACHE_SLOTS		128
+#else
+#define DISKCACHE_SLOTS		1024
+#endif
+#define DISKCACHE_BLOCK		32768
+#define DISKCACHE_BUCKETS	(DISKCACHE_SLOTS*2)
+
+struct DiskCacheSlot {
+	const imageDisk * owner;
+	Bit32u block;
+	Bit32u len;
+	Bits prev, next, hnext;
+};
+
+static KeepBlock diskcache_block;
+static Bit8u * diskcache_mem;
+static bool diskcache_failed;
+static DiskCacheSlot diskcache_slots[DISKCACHE_SLOTS];
+static Bits diskcache_bucket[DISKCACHE_BUCKETS];
+static Bits diskcache_head, diskcache_tail;
+
+static inline bool DiskCache_Fits(Bit32u sector_size) {
+	return sector_size != 0 && sector_size <= DISKCACHE_BLOCK && (DISKCACHE_BLOCK % sector_size) == 0;
+}
+
+static inline Bitu DiskCache_Hash(const imageDisk * owner, Bit32u block) {
+	return (Bitu)((((uintptr_t)owner >> 4) ^ (block * 2654435761u)) & (DISKCACHE_BUCKETS-1));
+}
+
+static void DiskCache_Unlink(Bits s) {
+	DiskCacheSlot & x = diskcache_slots[s];
+	if (x.prev >= 0) diskcache_slots[x.prev].next = x.next; else diskcache_head = x.next;
+	if (x.next >= 0) diskcache_slots[x.next].prev = x.prev; else diskcache_tail = x.prev;
+}
+
+static void DiskCache_PushFront(Bits s) {
+	DiskCacheSlot & x = diskcache_slots[s];
+	x.prev = -1;
+	x.next = diskcache_head;
+	if (diskcache_head >= 0) diskcache_slots[diskcache_head].prev = s; else diskcache_tail = s;
+	diskcache_head = s;
+}
+
+static void DiskCache_PushBack(Bits s) {
+	DiskCacheSlot & x = diskcache_slots[s];
+	x.next = -1;
+	x.prev = diskcache_tail;
+	if (diskcache_tail >= 0) diskcache_slots[diskcache_tail].next = s; else diskcache_head = s;
+	diskcache_tail = s;
+}
+
+static void DiskCache_Reset(void) {
+	for (Bits i = 0; i < DISKCACHE_BUCKETS; i++) diskcache_bucket[i] = -1;
+	for (Bits i = 0; i < DISKCACHE_SLOTS; i++) {
+		diskcache_slots[i].owner = NULL;
+		diskcache_slots[i].prev = i - 1;
+		diskcache_slots[i].next = (i + 1 < DISKCACHE_SLOTS) ? i + 1 : -1;
+		diskcache_slots[i].hnext = -1;
+	}
+	diskcache_head = 0;
+	diskcache_tail = DISKCACHE_SLOTS - 1;
+}
+
+static bool DiskCache_Ready(void) {
+	if (diskcache_mem) return true;
+	if (diskcache_failed) return false;
+	diskcache_mem = (Bit8u *)Keep_Get(diskcache_block, (size_t)DISKCACHE_SLOTS * DISKCACHE_BLOCK, 0, true);
+	if (!diskcache_mem) {
+		diskcache_failed = true;
+		LOG_MSG("Disk image cache: no memory for %d KB, images are read sector by sector", DISKCACHE_SLOTS * (DISKCACHE_BLOCK / 1024));
+		return false;
+	}
+	DiskCache_Reset();
+	return true;
+}
+
+static Bits DiskCache_Find(const imageDisk * owner, Bit32u block) {
+	for (Bits s = diskcache_bucket[DiskCache_Hash(owner, block)]; s >= 0; s = diskcache_slots[s].hnext)
+		if (diskcache_slots[s].owner == owner && diskcache_slots[s].block == block) return s;
+	return -1;
+}
+
+static void DiskCache_Free(Bits s) {
+	DiskCacheSlot & x = diskcache_slots[s];
+	Bits * link = &diskcache_bucket[DiskCache_Hash(x.owner, x.block)];
+	while (*link != s) link = &diskcache_slots[*link].hnext;
+	*link = x.hnext;
+	x.owner = NULL;
+	x.hnext = -1;
+	DiskCache_Unlink(s);
+	DiskCache_PushBack(s);
+}
+
+static Bits DiskCache_Take(const imageDisk * owner, Bit32u block) {
+	if (diskcache_slots[diskcache_tail].owner) DiskCache_Free(diskcache_tail);
+	Bits s = diskcache_tail;
+	DiskCacheSlot & x = diskcache_slots[s];
+	Bitu h = DiskCache_Hash(owner, block);
+	x.owner = owner;
+	x.block = block;
+	x.len = 0;
+	x.hnext = diskcache_bucket[h];
+	diskcache_bucket[h] = s;
+	DiskCache_Unlink(s);
+	DiskCache_PushFront(s);
+	return s;
+}
+
+static void DiskCache_Forget(const imageDisk * owner) {
+	if (!diskcache_mem) return;
+	for (Bits s = 0; s < DISKCACHE_SLOTS; s++)
+		if (diskcache_slots[s].owner == owner) DiskCache_Free(s);
+}
+
+static void DiskCache_Write(const imageDisk * owner, Bit32u bytenum, const void * data, Bit32u size) {
+	if (!diskcache_mem) return;
+	Bits s = DiskCache_Find(owner, bytenum / DISKCACHE_BLOCK);
+	if (s < 0) return;
+	DiskCacheSlot & x = diskcache_slots[s];
+	Bit32u in = bytenum % DISKCACHE_BLOCK;
+	if (in > x.len) {
+		DiskCache_Free(s);
+		return;
+	}
+	memcpy(diskcache_mem + (size_t)s * DISKCACHE_BLOCK + in, data, size);
+	if (in + size > x.len) x.len = in + size;
+}
+
 
 
 
@@ -204,11 +336,47 @@ Bit8u imageDisk::Read_Sector(Bit32u head,Bit32u cylinder,Bit32u sector,void * da
 	return Read_AbsoluteSector(sectnum, data);
 }
 
+Bit8u imageDisk::Read_Cached(Bit32u bytenum, void * data) {
+	Bit32u block = bytenum / DISKCACHE_BLOCK;
+	Bit32u in = bytenum % DISKCACHE_BLOCK;
+	bool keep = true;
+	Bits s = DiskCache_Find(this, block);
+	if (s >= 0) {
+		DiskCache_Unlink(s);
+		DiskCache_PushFront(s);
+	} else {
+		Bit32u blockpos = block * DISKCACHE_BLOCK;
+		s = DiskCache_Take(this, block);
+		if (last_action==WRITE || blockpos!=current_fpos) {
+			if (fseek(diskimg,blockpos,SEEK_SET) != 0) {
+				current_fpos = 0xFFFFFFFFu;
+				DiskCache_Forget(this);
+				memset(data, 0, sector_size);
+				return 0x04;
+			}
+		}
+		size_t ret = fread(diskcache_mem + (size_t)s * DISKCACHE_BLOCK, 1, DISKCACHE_BLOCK, diskimg);
+		current_fpos = blockpos + ret;
+		last_action = READ;
+		diskcache_slots[s].len = (Bit32u)ret;
+		keep = (ret == DISKCACHE_BLOCK) || feof(diskimg);
+	}
+	Bit32u len = diskcache_slots[s].len;
+	Bit32u have = (len > in) ? len - in : 0;
+	if (have > sector_size) have = sector_size;
+	memcpy(data, diskcache_mem + (size_t)s * DISKCACHE_BLOCK + in, have);
+	if (have < sector_size) memset((Bit8u*)data + have, 0, sector_size - have);
+	if (!keep) DiskCache_Free(s);
+	return have ? 0x00 : 0x04;
+}
+
 Bit8u imageDisk::Read_AbsoluteSector(Bit32u sectnum, void * data) {
 	GOV_IO_SCOPE();
 	Bit32u bytenum;
 
 	bytenum = sectnum * sector_size;
+
+	if (DiskCache_Fits(sector_size) && DiskCache_Ready()) return Read_Cached(bytenum, data);
 
 	if (last_action==WRITE || bytenum!=current_fpos) {
 		if (fseek(diskimg,bytenum,SEEK_SET) != 0) {
@@ -248,15 +416,23 @@ Bit8u imageDisk::Write_AbsoluteSector(Bit32u sectnum, void *data) {
 	if (last_action==READ || bytenum!=current_fpos) {
 		if (fseek(diskimg,bytenum,SEEK_SET) != 0) {
 			current_fpos = 0xFFFFFFFFu;
+			DiskCache_Forget(this);
 			return 0x05;
 		}
 	}
 	size_t ret=fwrite(data, 1, sector_size, diskimg);
 	current_fpos=bytenum+ret;
 	last_action=WRITE;
+	if (ret==sector_size && DiskCache_Fits(sector_size)) DiskCache_Write(this, bytenum, data, sector_size);
+	else DiskCache_Forget(this);
 
 	return ((ret==sector_size)?0x00:0x05);
 
+}
+
+imageDisk::~imageDisk() {
+	DiskCache_Forget(this);
+	if(diskimg != NULL) { fclose(diskimg); }
 }
 
 imageDisk::imageDisk(FILE *imgFile, const char *imgName, Bit32u imgSizeK, bool isHardDisk) {
@@ -913,6 +1089,8 @@ void BIOS_SetupDisks(void) {
 	}
 
 	imgDTASeg = 0;
+	diskcache_mem = NULL;
+	diskcache_failed = false;
 
 /* Setup the Bios Area */
 	mem_writeb(BIOS_HARDDISK_COUNT,2);

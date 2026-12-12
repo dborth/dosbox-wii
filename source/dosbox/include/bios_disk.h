@@ -56,7 +56,7 @@ public:
 	Bit32u getSectSize(void);
 	Bit64u getLBA(void);
 	imageDisk(FILE *imgFile, const char *imgName, Bit32u imgSizeK, bool isHardDisk);
-	~imageDisk() { if(diskimg != NULL) { fclose(diskimg); }	};
+	~imageDisk();
 
 	bool hardDrive;
 	bool active;
@@ -67,6 +67,7 @@ public:
 	Bit32u sector_size;
 	Bit32u heads,cylinders,sectors;
 private:
+	Bit8u Read_Cached(Bit32u bytenum, void * data);
 	Bit32u current_fpos;
 	enum { NONE,READ,WRITE } last_action;
 };
