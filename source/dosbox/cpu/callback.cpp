@@ -26,6 +26,7 @@
 #include "cpu.h"
 #if defined(__WIIU__)
 #include "pic.h"
+#include "paging.h"
 #include "governor.h"
 #include "fio_worker.h"
 #endif
@@ -41,6 +42,7 @@ char* CallBack_Description[CB_MAX];
 static Bitu call_stop,call_idle,call_default;
 #if defined(__WIIU__)
 static Bitu call_idletick,idletick_start;
+static PhysPt idletick_key;
 #endif
 Bitu call_priv_io;
 
@@ -93,8 +95,15 @@ void CALLBACK_Idle(void) {
 }
 
 #if defined(__WIIU__)
+static PhysPt idletick_stack_key(void) {
+	const PhysPt lin=SegPhys(ss)+(cpu.stack.big ? reg_esp : reg_sp);
+	Bitu page=lin>>12;
+	if (!PAGING_MakePhysPage(page)) return ~(PhysPt)0;
+	return (PhysPt)((page<<12)|(lin&0xfff));
+}
+
 static Bitu idletick_handler(void) {
-	if (PIC_Ticks!=idletick_start) return CBRET_STOP;
+	if (PIC_Ticks!=idletick_start && idletick_stack_key()==idletick_key) return CBRET_STOP;
 	if (FIOW_BiosWaitActive()) GOV_HALT();
 	CPU_IODelayRemoved += CPU_Cycles;
 	CPU_Cycles=0;
@@ -103,6 +112,8 @@ static Bitu idletick_handler(void) {
 
 /* Runs the machine up to the next PIC tick, the rest of the current tick counted as idle */
 void CALLBACK_IdleTick(void) {
+	PhysPt key=idletick_stack_key();
+	if (key==~(PhysPt)0) return;
 	Bitu oldIF=GETFLAG(IF);
 	SETFLAGBIT(IF,true);
 	Bit16u oldcs=SegValue(cs);
@@ -110,9 +121,12 @@ void CALLBACK_IdleTick(void) {
 	SegSet16(cs,CB_SEG);
 	reg_eip=CB_SOFFSET+call_idletick*CB_SIZE;
 	Bitu oldstart=idletick_start;
+	PhysPt oldkey=idletick_key;
 	idletick_start=PIC_Ticks;
+	idletick_key=key;
 	DOSBOX_RunMachine();
 	idletick_start=oldstart;
+	idletick_key=oldkey;
 	reg_eip=oldeip;
 	SegSet16(cs,oldcs);
 	SETFLAGBIT(IF,oldIF);
