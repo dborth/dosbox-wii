@@ -29,6 +29,7 @@
 /* Include all the devices */
 
 #include "dev_con.h"
+#include "fio_worker.h"
 
 
 DOS_Device * Devices[DOS_DEVICES];
@@ -134,6 +135,7 @@ Bit8u DOS_FindDevice(char const * name) {
 	if(name_part) {
 		*name_part++ = 0;
 		//Check validity of leading directory.
+		FIOW_Drain();
 		if(!Drives[drive]->TestDir(fullname)) return DOS_DEVICES;
 	} else name_part = fullname;
    
