@@ -22,6 +22,7 @@
 #if defined(__WIIU__) || defined(HW_RVL)
 #if defined(__WIIU__)
 #include <coreinit/thread.h>
+#include "fio_worker.h"
 #endif
 #include "cpu.h"
 #include "setup.h"
@@ -131,6 +132,13 @@ bool GOV_MsBoundary(void) {
 			const int idle = gov_halts != v3.halts0;
 			const double pl = gov_v3_park_lag(&v3.g, lag, idle, v3.bound_us);
 			if (pl > lag) {
+#if defined(__WIIU__)
+				if (idle && FIOW_BiosWaitActive()) {
+					if (v3_us((Bit64s)((Bit64u)OSGetSystemTime() - v3.dl)) < -v3.bound_us)
+						v3_park_until(v3.dl - v3_ticks(v3.bound_us));
+					FIOW_WaitWake(v3.dl);
+				} else
+#endif
 				v3_park_until(pl < 0 ? v3.dl - v3_ticks(-pl) : v3.dl);
 				now = (Bit64u)OSGetSystemTime();
 				lag = v3_us((Bit64s)(now - v3.dl));

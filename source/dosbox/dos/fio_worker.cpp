@@ -61,6 +61,9 @@ static FiowJob * volatile s_claim[FIOW_RING];
 static volatile unsigned s_head, s_tail;
 static FiowJob * volatile s_cur;
 static OSEvent s_event;
+static OSEvent s_wake;
+static FiowJob * volatile s_inner;
+static volatile int s_bios;
 static OSThread s_thread;
 alignas(16) static uint8_t s_stack[FIOW_STACK];
 static OSThread * s_emu;
@@ -89,11 +92,13 @@ static int fiow_loop(int, void *) {
 		s_cur = j;
 		(*j->fn)();
 		const bool mine = __sync_bool_compare_and_swap(&s_claim[slot], FIOW_RUNNING, (FiowJob *)NULL);
+		const bool wake = mine && s_bios > 0;
 		s_cur = NULL;
 		__sync_synchronize();
 		s_head = s_head + 1;
 		__sync_synchronize();
 		if (mine) j->done = 1;
+		if (wake) OSSignalEvent(&s_wake);
 	}
 }
 
@@ -108,7 +113,10 @@ void FIOW_Init(void) {
 	s_quit = false;
 	s_abandoned = false;
 	s_int21 = 0;
+	s_bios = 0;
+	s_inner = NULL;
 	OSInitEvent(&s_event, FALSE, OS_EVENT_MODE_AUTO);
+	OSInitEvent(&s_wake, FALSE, OS_EVENT_MODE_AUTO);
 	/* not on the emulation thread's core: it spins for a moment on each job */
 	if (!OSCreateThread(&s_thread, fiow_loop, 0, NULL, s_stack + sizeof(s_stack), sizeof(s_stack),
 	                    16, OS_THREAD_ATTRIB_AFFINITY_CPU0)) {
@@ -143,6 +151,20 @@ void FIOW_Shutdown(void) {
 }
 
 bool FIOW_Busy(void) { return s_head != s_tail; }
+
+bool FIOW_BiosWaitActive(void) { return s_bios > 0; }
+
+bool FIOW_WaitWake(Bit64u until) {
+	FiowJob * j = s_inner;
+	if (j && j->done) return true;
+	for (;;) {
+		const Bit64s left = (Bit64s)(until - (Bit64u)OSGetSystemTime());
+		if (left <= 0) return false;
+		OSWaitEventWithTimeout(&s_wake, (OSTime)left);
+		j = s_inner;
+		if (j && j->done) return true;
+	}
+}
 
 bool FIOW_GaveUp(void) { return s_gave_up; }
 
@@ -243,6 +265,10 @@ static void fiow_run(const std::function<void()> &fn, bool bios) {
 	j.err_set = 0;
 	j.err = 0;
 	j.after = NULL;
+	FiowJob * const outer = s_inner;
+	s_inner = &j;
+	if (bios) s_bios = s_bios + 1;
+	else indos_set(indos_get() + 1);
 	const unsigned slot = s_tail % FIOW_RING;
 	s_ring[slot] = &j;
 	s_claim[slot] = &j;
@@ -251,7 +277,6 @@ static void fiow_run(const std::function<void()> &fn, bool bios) {
 	__sync_synchronize();
 	OSSignalEvent(&s_event);
 
-	if (!bios) indos_set(indos_get() + 1);
 	/* a short call ends here, without the cost of a whole tick */
 	const OSTime h0 = OSGetTime();
 	while (!j.done && fiow_us(OSGetTime() - h0) < FIOW_HOSTWAIT_US) { }
@@ -272,10 +297,14 @@ static void fiow_run(const std::function<void()> &fn, bool bios) {
 				while (!j.done) OSSleepTicks(OSMicrosecondsToTicks(50));
 			}
 		}
-		if (!bios) indos_dec();
+		s_inner = outer;
+		if (bios) s_bios = s_bios - 1;
+		else indos_dec();
 		throw;
 	}
-	if (!bios) indos_dec();
+	s_inner = outer;
+	if (bios) s_bios = s_bios - 1;
+	else indos_dec();
 	__sync_synchronize();
 	if (j.err_set) DOS_SetError(j.err);
 	if (j.after) j.after();

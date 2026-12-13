@@ -26,6 +26,8 @@
 #include "cpu.h"
 #if defined(__WIIU__)
 #include "pic.h"
+#include "governor.h"
+#include "fio_worker.h"
 #endif
 
 /* CallBack are located at 0xF000:0x1000  (see CB_SEG and CB_SOFFSET in callback.h)
@@ -93,6 +95,7 @@ void CALLBACK_Idle(void) {
 #if defined(__WIIU__)
 static Bitu idletick_handler(void) {
 	if (PIC_Ticks!=idletick_start) return CBRET_STOP;
+	if (FIOW_BiosWaitActive()) GOV_HALT();
 	CPU_IODelayRemoved += CPU_Cycles;
 	CPU_Cycles=0;
 	return CBRET_NONE;
