@@ -490,8 +490,16 @@ static INLINE void CPU_SetCodeBig(bool big) {
 	CPU_Core_Dynrec_JmpCacheFlush(JCFS_CODEBIG);
 }
 
+#if defined(__WIIU__)
+extern Bitu paging_suplinks;
+void PAGING_DropSupervisorLinks(void);
+#endif
+
 static INLINE void CPU_SetCPL(Bitu cpl) {
 	cpu.cpl = cpl;
+#if defined(__WIIU__)
+	if (GCC_UNLIKELY(paging_suplinks) && cpl == 3) PAGING_DropSupervisorLinks();
+#endif
 }
 
 static INLINE void CPU_SetFlagsd(Bitu word) {

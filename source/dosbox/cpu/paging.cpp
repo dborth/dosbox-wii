@@ -457,6 +457,10 @@ static INLINE bool InitPage_CheckUseraccess(Bitu u1,Bitu u2) {
 	}
 }
 
+#if defined(__WIIU__)
+static void PAGING_LinkPage_ReadInit(Bitu lin_page,Bitu phys_page);
+static void PAGING_AddSupervisorLink(Bitu lin_page);
+#endif
 
 class InitPageHandler : public PageHandler {
 public:
@@ -615,6 +619,15 @@ public:
 				PAGING_LinkPage(lin_page,phys_page);
 			} else {
 				if (priv_check==1) {
+#if defined(__WIIU__)
+					if (cpu.cpl!=3) {
+						const bool was_readable=paging.tlb.read[lin_page]!=0;
+						if (entry.block.d) PAGING_LinkPage(lin_page,phys_page);
+						else PAGING_LinkPage_ReadInit(lin_page,phys_page);
+						if (!(writing && was_readable)) PAGING_AddSupervisorLink(lin_page);
+						return 0;
+					}
+#endif
 					PAGING_LinkPage(lin_page,phys_page);
 					return 1;
 				} else if (writing) {
@@ -846,6 +859,46 @@ bool PAGING_MakePhysPage(Bitu & page) {
 static InitPageHandler init_page_handler;
 static InitPageUserROHandler init_page_handler_userro;
 
+#if defined(__WIIU__)
+Bitu paging_suplinks=0;
+static Bit32u suplink_pages[PAGING_LINKS];
+static Bitu suplink_mark=0;
+
+static void PAGING_LinkPage_ReadInit(Bitu lin_page,Bitu phys_page) {
+	PAGING_LinkPage(lin_page,phys_page);
+	paging.tlb.write[lin_page]=0;
+	paging.tlb.writehandler[lin_page]=&init_page_handler;
+}
+
+static void PAGING_AddSupervisorLink(Bitu lin_page) {
+	if (paging_suplinks>=PAGING_LINKS) {
+		LOG(LOG_PAGING,LOG_NORMAL)("Supervisor link list full, dropping it");
+		PAGING_DropSupervisorLinks();
+	}
+	if (!paging_suplinks) suplink_mark=paging.links.used ? paging.links.used-1 : 0;
+	suplink_pages[paging_suplinks++]=(Bit32u)lin_page;
+}
+
+void PAGING_DropSupervisorLinks(void) {
+	for (Bitu i=0;i<paging_suplinks;i++) {
+		const Bitu page=suplink_pages[i];
+		paging.tlb.read[page]=0;
+		paging.tlb.write[page]=0;
+		paging.tlb.readhandler[page]=&init_page_handler;
+		paging.tlb.writehandler[page]=&init_page_handler;
+	}
+	paging_suplinks=0;
+	if (suplink_mark>paging.links.used) suplink_mark=paging.links.used;
+	Bitu w=suplink_mark;
+	for (Bitu r=suplink_mark;r<paging.links.used;r++) {
+		const Bit32u p=paging.links.entries[r];
+		if (paging.tlb.readhandler[p]!=&init_page_handler) paging.links.entries[w++]=p;
+	}
+	paging.links.used=w;
+	CPU_Core_Dynrec_JmpCacheFlush(JCFS_UNLINK);
+}
+#endif
+
 
 Bitu PAGING_GetDirBase(void) {
 	return paging.cr3;
@@ -908,6 +961,9 @@ void PAGING_InitTLB(void) {
 		paging.tlb.writehandler[i]=&init_page_handler;
 	}
 	paging.links.used=0;
+#if defined(__WIIU__)
+	paging_suplinks=0;
+#endif
 }
 
 static void PAGING_ClearTLBEntries(void) {
@@ -920,6 +976,9 @@ static void PAGING_ClearTLBEntries(void) {
 		paging.tlb.writehandler[page]=&init_page_handler;
 	}
 	paging.links.used=0;
+#if defined(__WIIU__)
+	paging_suplinks=0;
+#endif
 	if (paging.enabled) {
 		PAGING_RecomputeA0Identity();
 		WIIU_VGA_Fastwrite_Refresh();
