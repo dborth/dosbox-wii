@@ -227,12 +227,12 @@ static inline Bit8u indos_get(void) { return real_readb(DOS_SDA_SEG, DOS_SDA_OFS
 static inline void indos_set(Bit8u v) { real_writeb(DOS_SDA_SEG, DOS_SDA_OFS + 0x01, v); }
 static inline void indos_dec(void) { const Bit8u v = indos_get(); indos_set(v ? v - 1 : 0); }
 
-void FIOW_Run(const std::function<void()> &fn) {
+static void fiow_run(const std::function<void()> &fn, bool bios) {
 	if (!s_live || OSGetCurrentThread() != s_emu) {
 		fn();
 		return;
 	}
-	if (s_abandoned || !fiow_can_idle() || s_tail - s_head >= FIOW_RING || platform->getStatus() != Status::Running) {
+	if (s_abandoned || (bios ? cpu.pmode : !fiow_can_idle()) || s_tail - s_head >= FIOW_RING || platform->getStatus() != Status::Running) {
 		FIOW_Drain();
 		fn();
 		return;
@@ -251,7 +251,7 @@ void FIOW_Run(const std::function<void()> &fn) {
 	__sync_synchronize();
 	OSSignalEvent(&s_event);
 
-	indos_set(indos_get() + 1);
+	if (!bios) indos_set(indos_get() + 1);
 	/* a short call ends here, without the cost of a whole tick */
 	const OSTime h0 = OSGetTime();
 	while (!j.done && fiow_us(OSGetTime() - h0) < FIOW_HOSTWAIT_US) { }
@@ -272,14 +272,17 @@ void FIOW_Run(const std::function<void()> &fn) {
 				while (!j.done) OSSleepTicks(OSMicrosecondsToTicks(50));
 			}
 		}
-		indos_dec();
+		if (!bios) indos_dec();
 		throw;
 	}
-	indos_dec();
+	if (!bios) indos_dec();
 	__sync_synchronize();
 	if (j.err_set) DOS_SetError(j.err);
 	if (j.after) j.after();
 }
+
+void FIOW_Run(const std::function<void()> &fn) { fiow_run(fn, false); }
+void FIOW_RunBios(const std::function<void()> &fn) { fiow_run(fn, true); }
 
 /* The OS takes the foreground once this returns: let the call in flight finish first, for a bounded time.
  * Nothing new is posted until the foreground is back (FIOW_Run checks the platform status). */

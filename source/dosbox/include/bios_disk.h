@@ -57,6 +57,9 @@ public:
 	Bit64u getLBA(void);
 	imageDisk(FILE *imgFile, const char *imgName, Bit32u imgSizeK, bool isHardDisk);
 	~imageDisk();
+#if defined(__WIIU__)
+	bool on_sdcard;
+#endif
 
 	bool hardDrive;
 	bool active;

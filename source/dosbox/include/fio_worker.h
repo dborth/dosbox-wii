@@ -29,6 +29,7 @@
 void FIOW_Init(void);
 void FIOW_Shutdown(void);
 void FIOW_Run(const std::function<void()> &fn);
+void FIOW_RunBios(const std::function<void()> &fn);
 void FIOW_RunInline(const std::function<void()> &fn);
 void FIOW_Drain(void);
 bool FIOW_Busy(void);

@@ -38,6 +38,9 @@
 #include "fio_worker.h"
 #include "keepalloc.h"
 #include <stdint.h>
+#if defined(__WIIU__)
+#include <vector>
+#endif
 
 #ifdef HW_RVL
 #define DISKCACHE_SLOTS		128
@@ -328,6 +331,12 @@ void swapInNextDisk(bool pressed) {
 }
 
 
+#if defined(__WIIU__)
+static inline void imageDisk_DrainIO(void) {
+	if (!FIOW_OnWorker()) FIOW_WaitIdleHost();
+}
+#endif
+
 Bit8u imageDisk::Read_Sector(Bit32u head,Bit32u cylinder,Bit32u sector,void * data) {
 	Bit32u sectnum;
 
@@ -373,6 +382,9 @@ Bit8u imageDisk::Read_Cached(Bit32u bytenum, void * data) {
 Bit8u imageDisk::Read_AbsoluteSector(Bit32u sectnum, void * data) {
 	GOV_IO_SCOPE();
 	Bit32u bytenum;
+#if defined(__WIIU__)
+	imageDisk_DrainIO();
+#endif
 
 	bytenum = sectnum * sector_size;
 
@@ -408,6 +420,9 @@ Bit8u imageDisk::Write_Sector(Bit32u head,Bit32u cylinder,Bit32u sector,void * d
 Bit8u imageDisk::Write_AbsoluteSector(Bit32u sectnum, void *data) {
 	GOV_IO_SCOPE();
 	Bit32u bytenum;
+#if defined(__WIIU__)
+	imageDisk_DrainIO();
+#endif
 
 	bytenum = sectnum * sector_size;
 
@@ -431,6 +446,13 @@ Bit8u imageDisk::Write_AbsoluteSector(Bit32u sectnum, void *data) {
 }
 
 imageDisk::~imageDisk() {
+#if defined(__WIIU__)
+	if (FIOW_GaveUp()) {
+		LOG_MSG("ImageLoader: %s left open, the file worker may still use it", diskname);
+		return;
+	}
+	imageDisk_DrainIO();
+#endif
 	DiskCache_Forget(this);
 	if(diskimg != NULL) { fclose(diskimg); }
 }
@@ -446,6 +468,9 @@ imageDisk::imageDisk(FILE *imgFile, const char *imgName, Bit32u imgSizeK, bool i
 	fseek(diskimg,0,SEEK_SET);
 	memset(diskname,0,512);
 	safe_strncpy(diskname, imgName, sizeof(diskname));
+#if defined(__WIIU__)
+	on_sdcard = FIOW_OnSdCard(diskname);
+#endif
 	active = false;
 	hardDrive = isHardDisk;
 	if(!isHardDisk) {
@@ -570,6 +595,26 @@ static void readDAP(Bit16u seg, Bit16u off) {
 }
 
 
+#if defined(__WIIU__)
+static bool diskWorkerRun(imageDisk * dsk, bool write, Bitu count) {
+	return dsk->on_sdcard && dsk->getSectSize() == 512 && count > 0 && (write || !killRead);
+}
+
+static Bit8u diskWorkerSectors(imageDisk * dsk, bool write, Bit32u head, Bit32u cylinder, Bit32u sector, Bitu count, Bit8u * buf, Bitu * done) {
+	Bit8u status = 0x00;
+	*done = 0;
+	FIOW_RunBios([&] {
+		for (Bitu i = 0; i < count; i++) {
+			Bit8u * b = buf + i * 512;
+			status = write ? dsk->Write_Sector(head, cylinder, sector + (Bit32u)i, b) : dsk->Read_Sector(head, cylinder, sector + (Bit32u)i, b);
+			if (status != 0x00) break;
+			*done = i + 1;
+		}
+	});
+	return status;
+}
+#endif
+
 static Bitu INT13_DiskHandler(void) {
 	Bit16u segat, bufptr;
 	Bit8u sectbuf[512];
@@ -669,6 +714,40 @@ static Bitu INT13_DiskHandler(void) {
 
 		segat = SegValue(es);
 		bufptr = reg_bx;
+#if defined(__WIIU__)
+		if (diskWorkerRun(imageDiskList[drivenum], false, reg_al)) {
+			const Bitu count = reg_al;
+			const Bit8u dl = reg_dl;
+			const Bit32u head = (Bit32u)reg_dh;
+			const Bit32u cylinder = (Bit32u)(reg_ch | ((reg_cl & 0xc0)<< 2));
+			const Bit32u sector = (Bit32u)(reg_cl & 63);
+			std::vector<Bit8u> buf(count * 512);
+			Bitu done;
+			const Bit8u status = diskWorkerSectors(imageDiskList[drivenum], false, head, cylinder, sector, count, &buf[0], &done);
+			for(i=0;i<done;i++) {
+#if C_IDE
+				IDE_EmuINT13DiskReadByBIOS(dl, cylinder, head, sector+(Bit32u)i);
+#endif
+				for(t=0;t<512;t++) {
+					real_writeb(segat,bufptr,buf[i*512+t]);
+					bufptr++;
+				}
+			}
+			last_status = status;
+			if (last_status != 0x00) {
+#if C_IDE
+				IDE_EmuINT13DiskReadByBIOS(dl, cylinder, head, sector+(Bit32u)done);
+#endif
+				LOG_MSG("Error in disk read");
+				reg_ah = 0x04;
+				CALLBACK_SCF(true);
+				return CBRET_NONE;
+			}
+			reg_ah = 0x00;
+			CALLBACK_SCF(false);
+			break;
+		}
+#endif
 		for(i=0;i<reg_al;i++) {
 			last_status = imageDiskList[drivenum]->Read_Sector((Bit32u)reg_dh, (Bit32u)(reg_ch | ((reg_cl & 0xc0)<< 2)), (Bit32u)((reg_cl & 63)+i), sectbuf);
 #if C_IDE
@@ -708,6 +787,28 @@ static Bitu INT13_DiskHandler(void) {
 #endif
 
 		bufptr = reg_bx;
+#if defined(__WIIU__)
+		if (diskWorkerRun(imageDiskList[drivenum], true, reg_al)) {
+			const Bitu count = reg_al;
+			std::vector<Bit8u> buf(count * 512);
+			for(i=0;i<count;i++) {
+				for(t=0;t<512;t++) {
+					buf[i*512+t] = real_readb(SegValue(es),bufptr);
+					bufptr++;
+				}
+			}
+			Bitu done;
+			last_status = diskWorkerSectors(imageDiskList[drivenum], true, (Bit32u)reg_dh, (Bit32u)(reg_ch | ((reg_cl & 0xc0) << 2)), (Bit32u)(reg_cl & 63), count, &buf[0], &done);
+			if (last_status != 0x00) {
+				reg_ah = last_status;
+				CALLBACK_SCF(true);
+				return CBRET_NONE;
+			}
+			reg_ah = 0x00;
+			CALLBACK_SCF(false);
+			break;
+		}
+#endif
 		for(i=0;i<reg_al;i++) {
 			for(t=0;t<imageDiskList[drivenum]->getSectSize();t++) {
 				sectbuf[t] = real_readb(SegValue(es),bufptr);
