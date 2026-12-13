@@ -490,6 +490,10 @@ static INLINE void CPU_SetCodeBig(bool big) {
 	CPU_Core_Dynrec_JmpCacheFlush(JCFS_CODEBIG);
 }
 
+static INLINE void CPU_SetCPL(Bitu cpl) {
+	cpu.cpl = cpl;
+}
+
 static INLINE void CPU_SetFlagsd(Bitu word) {
 	Bitu mask=cpu.cpl ? FMASK_NORMAL : FMASK_ALL;
 	CPU_SetFlags(word,mask);

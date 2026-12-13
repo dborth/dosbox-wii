@@ -200,7 +200,7 @@ restart_opcode:
 			reg_eip=insn_eip;
 			reg_esp=insn_esp;
 			reg_flags=insn_flags;
-			cpu.cpl=insn_cpl;
+			CPU_SetCPL(insn_cpl);
 			cpu.stack.big=insn_sbig;
 			cpu.stack.mask=insn_smask;
 			cpu.stack.notmask=insn_snot;

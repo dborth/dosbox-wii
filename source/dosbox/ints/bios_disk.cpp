@@ -1304,7 +1304,7 @@ static void WarmRebootReset(Bitu /*val*/) {
 	PIC_ResetIRQState();
 	PIC_SetIMR(0,boot_imr[0]);
 	PIC_SetIMR(1,boot_imr[1]);
-	cpu.cpl=0;
+	CPU_SetCPL(0);
 	cpu.code.big=false;
 	cpu.stack.big=false;
 	cpu.stack.mask=0xffff;
