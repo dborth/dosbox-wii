@@ -227,9 +227,13 @@ Bit8u * FIOW_CopyBuf(void) {
 	return s_copybuf[d];
 }
 
-/* The emulation thread may idle only in a guest DOS call made from real mode */
+static inline bool fiow_rm_or_v86(void) {
+	return !cpu.pmode || GETFLAG(VM);
+}
+
+/* The emulation thread may idle only in a guest DOS call made from real or virtual 8086 mode */
 static inline bool fiow_can_idle(void) {
-	return s_int21 > 0 && !cpu.pmode;
+	return s_int21 > 0 && fiow_rm_or_v86();
 }
 
 void FIOW_Drain(void) {
@@ -254,7 +258,7 @@ static void fiow_run(const std::function<void()> &fn, bool bios) {
 		fn();
 		return;
 	}
-	if (s_abandoned || (bios ? cpu.pmode : !fiow_can_idle()) || s_tail - s_head >= FIOW_RING || platform->getStatus() != Status::Running) {
+	if (s_abandoned || (bios ? !fiow_rm_or_v86() : !fiow_can_idle()) || s_tail - s_head >= FIOW_RING || platform->getStatus() != Status::Running) {
 		FIOW_Drain();
 		fn();
 		return;
