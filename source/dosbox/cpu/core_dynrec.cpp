@@ -57,9 +57,6 @@
 #include "vga.h"
 
 #if defined(__WIIU__)
-#endif
-
-#if defined(__WIIU__)
 #define CACHE_MAXSIZE	(4096*3)
 #else
 #define CACHE_MAXSIZE	(4096*2)
@@ -69,7 +66,7 @@
 #define CACHE_TOTAL		(1024*1024*15)
 #define CACHE_BLOCKS	(128*1024)
 #else
-#define CACHE_TOTAL		(1024*1024*4)
+#define CACHE_TOTAL		(1024*1024*8)
 #define CACHE_BLOCKS	(32*1024)
 #endif
 #if defined(__WIIU__)
