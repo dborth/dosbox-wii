@@ -1279,7 +1279,6 @@ void poly_render_triangle_custom(void *dest, int startscanline, int numscanlines
 
 	for (curscan = v1yclip; curscan < v3yclip; curscan += scaninc)
 	{
-		tri_work_unit *unit = new tri_work_unit;
 		int extnum=0;
 
 		/* determine how much to advance to hit the next bucket */
@@ -1287,22 +1286,8 @@ void poly_render_triangle_custom(void *dest, int startscanline, int numscanlines
 
 		{
 			const poly_extent *extent = &extents[(curscan + extnum) - startscanline];
-			INT32 istartx = extent->startx, istopx = extent->stopx;
-
-			/* force start < stop */
-			if (istartx > istopx)
-			{
-				INT32 temp = istartx;
-				istartx = istopx;
-				istopx = temp;
-			}
-
-			/* set the extent and update the total pixel count */
-			unit->extent[extnum].startx = (INT16)istartx;
-			unit->extent[extnum].stopx = (INT16)istopx;
 			raster_fastfill(dest,curscan,extent,extra);
 		}
-		delete unit;
 	}
 }
 
