@@ -329,9 +329,7 @@ static INLINE void RaisePageFault(PhysPt lin_addr,PhysPt page_addr,Bitu faultcod
 		paging.cr2=lin_addr;
 		cpu.exception.which=EXCEPTION_PF;
 		cpu.exception.error=faultcode;
-#if defined(__WIIU__)
 		if (GCC_UNLIKELY(drc_jit_active)) { pf_exhausted=1; return; }
-#endif
 		throw GuestPageFaultException(lin_addr,faultcode);
 	}
 	bool on_decode_thread = pf_throw_armed;
@@ -372,13 +370,6 @@ static INLINE void InitPageCheckPresence(PhysPt lin_addr,bool writing,X86PageEnt
 		}
 	}
 	if (do_pse && table.dirblock.ps) {
-		entry.load=table.load;
-		entry.block.base=(Bitu)table.dirblock4mb.getBase(lin_page);
-		return;
-	}
-	if (do_pse && table.dirblock.ps) {
-		/* 4MB PSE page - no PTE. Synthesize entry from the PDE so the
-		 * shared perm/a/d checks and base resolution work unchanged. */
 		entry.load=table.load;
 		entry.block.base=(Bitu)table.dirblock4mb.getBase(lin_page);
 		return;
