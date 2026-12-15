@@ -423,6 +423,7 @@ bool PCI_IsInitialized() {
 }
 
 void PCI_ShutDown(Section* sec){
+	PCI_RemoveSST_Device();
 	delete pci_interface;
 	pci_interface=NULL;
 }
