@@ -43,7 +43,7 @@
 #endif
 
 #ifdef HW_RVL
-#define DISKCACHE_SLOTS		128
+#define DISKCACHE_SLOTS		8
 #else
 #define DISKCACHE_SLOTS		1024
 #endif
