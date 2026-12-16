@@ -75,7 +75,8 @@ bool localDrive::FileCreate(DOS_File * * file,char * name,Bit16u /*attributes*/)
 	localFile * lf=new localFile(name,hand);
 	lf->on_sdcard=on_sdcard;
 #if defined(__WIIU__)
-	strcpy(lf->wb_hostpath,temp_name);
+	strncpy(lf->wb_hostpath,temp_name,sizeof(lf->wb_hostpath)-1);
+	lf->wb_hostpath[sizeof(lf->wb_hostpath)-1]=0;
 	lf->wb_writable=true;
 #endif
 	*file=lf;
@@ -147,7 +148,8 @@ bool localDrive::FileOpen(DOS_File * * file,char * name,Bit32u flags) {
 	localFile * lf=new localFile(name,hand);
 	lf->on_sdcard=on_sdcard;
 #if defined(__WIIU__)
-	strcpy(lf->wb_hostpath,newname);
+	strncpy(lf->wb_hostpath,newname,sizeof(lf->wb_hostpath)-1);
+	lf->wb_hostpath[sizeof(lf->wb_hostpath)-1]=0;
 	lf->wb_writable=hand_wr;
 #endif
 	*file=lf;

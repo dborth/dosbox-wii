@@ -294,6 +294,8 @@ static void fiow_run(const std::function<void()> &fn, bool bios) {
 			if (__sync_bool_compare_and_swap(&s_claim[slot], &j, (FiowJob *)NULL)) {
 				s_abandoned = true;
 			} else if (__sync_bool_compare_and_swap(&s_claim[slot], FIOW_RUNNING, FIOW_GIVEN_UP)) {
+				/* the worker is still in the call, which may use this frame after it is unwound: from
+				 * here the program only exits (no restart, images and files stay open, see FIOW_GaveUp) */
 				s_abandoned = true;
 				s_gave_up = true;
 				LOG_MSG("DOS: gave up waiting for a file call after %u ms", FIOW_STOP_MS);
