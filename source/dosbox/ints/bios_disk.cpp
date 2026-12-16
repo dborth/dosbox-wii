@@ -43,11 +43,12 @@
 #endif
 
 #ifdef HW_RVL
-#define DISKCACHE_SLOTS		8
+#define DISKCACHE_SLOTS		64
+#define DISKCACHE_BLOCK		4096
 #else
 #define DISKCACHE_SLOTS		1024
-#endif
 #define DISKCACHE_BLOCK		32768
+#endif
 #define DISKCACHE_BUCKETS	(DISKCACHE_SLOTS*2)
 
 struct DiskCacheSlot {
