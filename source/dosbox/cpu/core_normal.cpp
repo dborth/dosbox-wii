@@ -142,17 +142,21 @@ static INLINE Bit32u Fetchd() {
 
 Bits CPU_Core_Normal_Run(void) {
 	PFThrowArm pf_arm;
+	Bitu insn_eip=0,insn_flags=0,insn_cpl=0,insn_smask=0,insn_snot=0;
+	Bit32u insn_esp=0;
+	bool insn_sbig=false;
+	Bit16u insn_sval[8]; PhysPt insn_sphys[8];
 	while (CPU_Cycles-->0) {
 		LOADIP;
-		const Bitu insn_eip=reg_eip;
-		const Bit32u insn_esp=reg_esp;
-		const Bitu insn_flags=reg_flags;
-		const Bitu insn_cpl=cpu.cpl;
-		const bool insn_sbig=cpu.stack.big;
-		const Bitu insn_smask=cpu.stack.mask, insn_snot=cpu.stack.notmask;
-		Bit16u insn_sval[8]; PhysPt insn_sphys[8];
-		const bool insn_segsnap = paging.enabled;
-		if (insn_segsnap) {
+		const bool insn_snap = paging.enabled;
+		if (insn_snap) {
+			insn_eip=reg_eip;
+			insn_esp=reg_esp;
+			insn_flags=reg_flags;
+			insn_cpl=cpu.cpl;
+			insn_sbig=cpu.stack.big;
+			insn_smask=cpu.stack.mask;
+			insn_snot=cpu.stack.notmask;
 			memcpy(insn_sval,Segs.val,sizeof insn_sval);
 			memcpy(insn_sphys,Segs.phys,sizeof insn_sphys);
 		}
@@ -197,14 +201,14 @@ restart_opcode:
 			continue;
 		}
 		} catch (const GuestPageFaultException & pf) {
-			reg_eip=insn_eip;
-			reg_esp=insn_esp;
-			reg_flags=insn_flags;
-			CPU_SetCPL(insn_cpl);
-			cpu.stack.big=insn_sbig;
-			cpu.stack.mask=insn_smask;
-			cpu.stack.notmask=insn_snot;
-			if (insn_segsnap) {
+			if (insn_snap) {
+				reg_eip=insn_eip;
+				reg_esp=insn_esp;
+				reg_flags=insn_flags;
+				CPU_SetCPL(insn_cpl);
+				cpu.stack.big=insn_sbig;
+				cpu.stack.mask=insn_smask;
+				cpu.stack.notmask=insn_snot;
 				memcpy(Segs.val,insn_sval,sizeof insn_sval);
 				memcpy(Segs.phys,insn_sphys,sizeof insn_sphys);
 			}
