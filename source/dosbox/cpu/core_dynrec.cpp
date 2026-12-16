@@ -74,6 +74,7 @@
 #else
 #define CACHE_PAGES		(512)
 #endif
+#define CACHE_BLOCKS_RESERVE	64
 #define CACHE_TOTAL_MAX	CACHE_TOTAL
 #define CACHE_TOTAL_MIN	(1024*1024*1)
 #define CACHE_ALIGN		(16)
@@ -272,6 +273,10 @@ Bits CPU_Core_Dynrec_Run(void) {
 			// no block found, thus translate the instruction stream
 			// unless the instruction is known to be modified
 			if (!chandler->invalidation_map || (chandler->invalidation_map[ip_point&4095]<4)) {
+				if (GCC_UNLIKELY(cache_free_blocks<CACHE_BLOCKS_RESERVE) && !PAGING_PfQueueDepth()) {
+					cache_reset();
+					continue;
+				}
 				// translate up to 32 instructions
 				block=CreateCacheBlock(chandler,ip_point,32);
 			} else {

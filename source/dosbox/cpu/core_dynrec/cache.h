@@ -561,10 +561,13 @@ static void drc_jmp_cache_insert(Bit32u lin, CacheBlockDynRec * block) {
 	drc_jmp_cache[i].lin_addr = lin;
 }
 
+static Bitu cache_free_blocks=0;
+
 static INLINE void cache_addunusedblock(CacheBlockDynRec * block) {
 	// block has become unused, add it to the freelist
 	block->cache.next=cache.block.free;
 	cache.block.free=block;
+	cache_free_blocks++;
 }
 
 static CacheBlockDynRec * cache_getblock(void) {
@@ -573,6 +576,7 @@ static CacheBlockDynRec * cache_getblock(void) {
 	if (!ret) E_Exit("Ran out of CacheBlocks" );
 	cache.block.free=ret->cache.next;
 	ret->cache.next=0;
+	cache_free_blocks--;
 	return ret;
 }
 
@@ -774,6 +778,7 @@ static bool cache_init(bool enable) {
 				cache_blocks[i].link[1].to=(CacheBlockDynRec *)1;
 				cache_blocks[i].cache.next=&cache_blocks[i+1];
 			}
+			cache_free_blocks=CACHE_BLOCKS;
 		}
 		if (cache_code_start_ptr==NULL) {
 			// allocate the code cache memory (see drivers/Codegen.h), the platform
@@ -876,6 +881,21 @@ static void cache_reclaim(void) {
 static void cache_flush(void) {
 	if (!cache_initialized || cache_lent) return;
 	while (cache.used_pages) cache.used_pages->ClearRelease();
+}
+
+static void cache_reset(void) {
+	while (cache.used_pages) cache.used_pages->ClearRelease();
+	CacheBlockDynRec * block=cache.block.first->cache.next;
+	while (block) {
+		CacheBlockDynRec * nextblock=block->cache.next;
+		cache_addunusedblock(block);
+		block=nextblock;
+	}
+	cache.block.first->cache.next=0;
+	cache.block.first->cache.size=cache_total;
+	cache.block.active=cache.block.first;
+	cache.block.running=0;
+	drc_jmp_cache_flush_all(JCFS_OTHER);
 }
 
 static void cache_close(void) {
