@@ -138,6 +138,7 @@ void Voodoo_PageHandler::writed(PhysPt addr, Bitu val) {
 #ifdef __WIIU__
 static Voodoo_LfbPageHandler *voodoo_lfb_pagehandler;
 static Bit8u *s_lfbStage;
+static bool s_lfbStageClean;
 static Bit8u *s_lfbSnap;
 
 static bool  s_bandProt;
@@ -170,9 +171,13 @@ static void lfb_band_trap(PhysPt lin) {
 	const unsigned bp =
 		lfb_band_page(voodoo_lin_to_phys(lin) & 0xffffffu);
 	if (bp == ~0u) return;
+	s_lfbStageClean = false;
 	s_bandDirty[bp >> 5] |= 1u << (bp & 31);
 	PAGING_TlbWriteDirect(lin, s_lfbStage + bp * 4096);
 }
+
+bool Voodoo_LfbStageClean(void) { return s_lfbStageClean; }
+void Voodoo_LfbStageMarkClean(void) { s_lfbStageClean = true; }
 
 bool Voodoo_LfbProtArmed(void) { return s_bandProt; }
 
@@ -225,11 +230,14 @@ static inline Bit8u *lfb_stage_ptr(PhysPt addr) {
 	const Bit32u phys = voodoo_lin_to_phys(addr) & 0xffffffu;
 	if (phys < LFB_BAND_OFF) return NULL;
 	const Bit32u off = phys - LFB_BAND_OFF;
-	return (off < LFB_BAND_SIZE) ? s_lfbStage + off : NULL;
+	if (off >= LFB_BAND_SIZE) return NULL;
+	s_lfbStageClean = false;
+	return s_lfbStage + off;
 }
 
 HostPt Voodoo_LfbPageHandler::GetHostWritePt(Bitu phys_page) {
 	const Bitu inband = (phys_page & 0xfffu) - (LFB_BAND_OFF >> 12);
+	s_lfbStageClean = false;
 	return (HostPt)(s_lfbStage + inband * 4096);
 }
 
@@ -441,7 +449,7 @@ void Voodoo_ReleaseDisplayForProgramExit(void) {
 	if (!v) return;
 #ifdef __WIIU__
 	voodoo_lfb_direct_drain_to_ram(v);
-	Voodoo_LfbDirectUninstall();
+	Voodoo_LfbDirectUninstall(true);
 #endif
 	if (v->output_on)
 		Voodoo_Output_Enable(false);

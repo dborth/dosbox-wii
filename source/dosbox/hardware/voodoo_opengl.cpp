@@ -4098,7 +4098,11 @@ static void lfb_direct_sync(void) {
     Voodoo_LfbProtBoundary();
 }
 void voodoo_lfb_direct_swap_begin(void) { s_dirfEpoch++; }
-void voodoo_lfb_direct_sync(void) { lfb_direct_sync(); }
+bool voodoo_lfb_direct_sync(void) {
+    if (!voodoo_lfb_direct_active()) return false;
+    lfb_direct_sync();
+    return true;
+}
 
 bool voodoo_lfb_wt_dword(Bit32u bandDword, Bit32u d) {
     if (!voodoo_lfb_direct_active()) return false;

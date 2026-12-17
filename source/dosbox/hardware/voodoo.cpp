@@ -99,14 +99,15 @@ static void voodoo_unmap_aliases(void) {
 }
 
 #ifdef __WIIU__
-void Voodoo_LfbDirectUninstall(void) {
+void Voodoo_LfbDirectUninstall(bool stage_drained) {
 	MEM_ClearHWWindow((voodoo_current_lfb + 0x400000) >> 12);
 	for (Bitu i = 0; i < sizeof(voodoo_alias_bases)/sizeof(voodoo_alias_bases[0]); i++) {
 		Bit32u base = voodoo_alias_bases[i] & VOODOO_LFB_ALIGNMASK;
 		if (base != voodoo_current_lfb)
 			MEM_ClearHWWindow((base + 0x400000) >> 12);
 	}
-	voodoo_lfb_direct_sync();
+	if (stage_drained || (!Voodoo_LfbStageClean() && voodoo_lfb_direct_sync()))
+		Voodoo_LfbStageMarkClean();
 	Voodoo_LfbProtDisarm();
 }
 
