@@ -74,7 +74,8 @@
 #else
 #define CACHE_PAGES		(512)
 #endif
-#define CACHE_BLOCKS_RESERVE	64
+#define CACHE_BLOCKS_RESERVE	1024
+typedef char cache_blocks_gt_2x_reserve[(CACHE_BLOCKS > 2*CACHE_BLOCKS_RESERVE) ? 1 : -1];
 #define CACHE_TOTAL_MAX	CACHE_TOTAL
 #define CACHE_TOTAL_MIN	(1024*1024*1)
 #define CACHE_ALIGN		(16)
