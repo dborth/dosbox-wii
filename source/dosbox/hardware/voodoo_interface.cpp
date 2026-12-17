@@ -33,6 +33,7 @@
 #include "voodoo_compat.h"
 #include "voodoo_interface.h"
 #include "voodoo_emu.h"
+#include "host_zero.h"
 #include <cstring>
 
 
@@ -214,8 +215,8 @@ Bit8u *Voodoo_LfbStage(void) { return s_lfbStage; }
 Bit8u *Voodoo_LfbSnap(void)  { return s_lfbSnap; }
 
 void Voodoo_LfbStageReset(void) {
-	if (s_lfbStage) memset(s_lfbStage, 0xA5, LFB_BAND_SIZE);
-	if (s_lfbSnap)  memset(s_lfbSnap, 0, LFB_BAND_SIZE);
+	if (s_lfbStage) host_fill(s_lfbStage, 0xA5, LFB_BAND_SIZE);
+	if (s_lfbSnap)  host_zero(s_lfbSnap, LFB_BAND_SIZE);
 	s_bandProt = false;
 	memset(s_bandDirty, 0, sizeof(s_bandDirty));
 }

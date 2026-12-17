@@ -24,6 +24,7 @@
 #include "inout.h"
 #include "int10.h"
 #include "vga.h"
+#include "host_zero.h"
 #if defined(__WIIU__)
 #include "vga_dirty.h"
 #endif
@@ -477,8 +478,8 @@ static void FinishSetMode(bool clearmem) {
 		case M_LIN16:
 		case M_LIN32:
 			/* Hack we just access the memory directly */
-			memset(vga.mem.linear,0,vga.vmemsize);
-			memset(vga.fastmem, 0, VGA_FASTMEM_SIZE);	// not vmemsize<<1: fastmem is VGA_FASTMEM_SIZE since 867276a
+			host_zero(vga.mem.linear,vga.vmemsize);
+			host_zero(vga.fastmem, VGA_FASTMEM_SIZE);	// not vmemsize<<1: fastmem is VGA_FASTMEM_SIZE since 867276a
 #if defined(__WIIU__)
 			VGA_DirtyMark(0, (Bit32u)vga.vmemsize);
 			VGA_DirtyFullFrame();

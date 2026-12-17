@@ -32,6 +32,7 @@
 #include "voodoo_def.h"
 #include "voodoo_gx2_cache.h"
 #include "voodoo_lfbfill.h"
+#include "host_zero.h"
 
 #ifdef __WIIU__
 
@@ -512,7 +513,7 @@ static bool gx2_scene_ensure(unsigned int w, unsigned int h) {
         gx2.sceneImg[i] = memalign(cb->surface.alignment,
                                  cb->surface.imageSize);
         if (!gx2.sceneImg[i]) goto fail;
-        memset(gx2.sceneImg[i], 0, cb->surface.imageSize);
+        host_zero(gx2.sceneImg[i], cb->surface.imageSize);
         cb->surface.image = gx2.sceneImg[i];
         GX2InitColorBufferRegs(cb);
 
@@ -553,7 +554,7 @@ static bool gx2_scene_ensure(unsigned int w, unsigned int h) {
     gx2.sceneDepthData = memalign(gx2.sceneDepth.surface.alignment,
                                   gx2.sceneDepth.surface.imageSize);
     if (!gx2.sceneDepthData) goto fail;
-    memset(gx2.sceneDepthData, 0, gx2.sceneDepth.surface.imageSize);
+    host_zero(gx2.sceneDepthData, gx2.sceneDepth.surface.imageSize);
     gx2.sceneDepth.surface.image = gx2.sceneDepthData;
     GX2InitDepthBufferRegs(&gx2.sceneDepth);
     DCFlushRange(gx2.sceneDepthData, gx2.sceneDepth.surface.imageSize);
@@ -1236,7 +1237,7 @@ bool voodoo_ogl_init(voodoo_state *v) {
                 (unsigned)((size_t)MAX_VERTICES * VERTEX_SIZE * FRAME_RING));
         return false;
     }
-    memset(gx2.vertexAlloc, 0, (size_t)MAX_VERTICES * VERTEX_SIZE * FRAME_RING);
+    host_zero(gx2.vertexAlloc, (size_t)MAX_VERTICES * VERTEX_SIZE * FRAME_RING);
     gx2.frameSlot = 0;
     gx2.vertexBuf = gx2.vertexAlloc;
 
@@ -2973,7 +2974,7 @@ static void gx2_lfb_ensure_depth(unsigned int w, unsigned int h) {
             gx2.lfbDepthW = gx2.lfbDepthH = 0;
             return;
         }
-        memset(gx2.lfbDepth, 0, (size_t)w * h * 2);
+        host_zero(gx2.lfbDepth, (size_t)w * h * 2);
         gx2.lfbDepthW = w;
         gx2.lfbDepthH = h;
     }
@@ -3006,7 +3007,7 @@ static void gx2_lfb_ensure_depth(unsigned int w, unsigned int h) {
         gx2.auxTexPitch = 0;
         return;
     }
-    memset(gx2.auxTexData, 0, s->imageSize);
+    host_zero(gx2.auxTexData, s->imageSize);
     s->image = gx2.auxTexData;
     GX2InitTextureRegs(&gx2.auxTex);
     s->height    = h;
@@ -3049,7 +3050,7 @@ static bool gx2_auxown_ensure(unsigned int cw, unsigned int ch) {
             gx2.auxOwnW = gx2.auxOwnH = 0;
             return false;
         }
-        memset(gx2.auxOwnData[i], 0, s->imageSize);
+        host_zero(gx2.auxOwnData[i], s->imageSize);
         s->image = gx2.auxOwnData[i];
         GX2InitColorBufferRegs(&gx2.auxOwnCbuf[i]);
         gx2.auxOwnCbuf[i].viewMip       = 0;
@@ -3176,7 +3177,7 @@ static bool gx2_auxown_gpu_reset(unsigned w, unsigned ry0, unsigned ry1,
         GX2CalcSurfaceSizeAndAlignment(t);
         s_aoZeroData = memalign(t->alignment, t->imageSize);
         if (!s_aoZeroData) return false;
-        memset(s_aoZeroData, 0, t->imageSize);
+        host_zero(s_aoZeroData, t->imageSize);
         t->image = s_aoZeroData;
         GX2InitTextureRegs(&s_aoZeroTex);
         GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_CPU |
@@ -3530,8 +3531,8 @@ static void gx2_lfb_underlay(unsigned int idx) {
         for (int i = 0; i < 3; i++) {
             if (!gx2.lfbShad[i].csMask) continue;
             const int mp = gx2.lfbShad[i].csMaskPitch;
-            memset(gx2.lfbShad[i].csMask, 0,
-                   (size_t)gx2.lfbBackH * mp);
+            host_zero(gx2.lfbShad[i].csMask,
+                      (size_t)gx2.lfbBackH * mp);
             GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_TEXTURE |
                                             GX2_INVALIDATE_MODE_CPU),
                           gx2.lfbShad[i].csMask,
