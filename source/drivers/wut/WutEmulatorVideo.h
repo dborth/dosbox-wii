@@ -4,16 +4,20 @@
  * WutEmulatorVideo.h
  *
  * EmulatorVideoDriver implementation for Wii U: converts DOSBox's RGB565
- * frame into a linear RGBA8 GX2 texture and draws it with the shared
+ * frame into a linear RGB565 GX2 texture and draws it with the shared
  * Texture2DShader, to both the TV and the GamePad.
  ***************************************************************************/
 #pragma once
 
 #include <stdint.h>
 #include <gx2/sampler.h>
+#include <gx2/surface.h>
 #include <gx2/texture.h>
 #include "../EmulatorVideoDriver.h"
+#include "../EmulatorVideoLayout.h"
 #include "WutVideoDriver.h"
+
+typedef void (*WutFrameDrawFn)(GX2ColorBuffer* target, const VideoRect& rect, void* userdata);
 
 class WutEmulatorVideo : public EmulatorVideoDriver
 {
@@ -25,16 +29,20 @@ class WutEmulatorVideo : public EmulatorVideoDriver
 		void resetVideo() override;
 		void stopVideo() override;
 		void presentFrame(const uint16_t* pixels, int width, int height, int pitch) override;
+		void presentChangedFrame(const uint16_t* pixels, int width, int height, int pitch, const uint8_t* changedLines) override;
 		bool isReadyToPresent() const override;
+		int getMaxFrameDimension() const override { return 1280; }
+		bool presentDrawnFrame(int width, int height, WutFrameDrawFn fn, void* userdata);
+		bool isDrawnFrameShown() const { return drawnFrameShown; }
 		void setPixelAspect(float scaleX, float scaleY) override;
 		EmulatorVideoCapabilities getCapabilities() const override;
 		bool getCanvasRect(float* x, float* y, float* w, float* h) override;
 
-		//! Copies the live RGBA8 texture into a driver-owned buffer so it
+		//! Copies the live RGB565 texture into a driver-owned buffer so it
 		//! survives until releaseSnapshot()
 		void snapshotFrame() override;
 		bool getSnapshotInfo(FrameSnapshotInfo* info) const override;
-		//! Packs the RGBA8 buffer snapshotFrame() captured into RGB24
+		//! Packs the RGB565 buffer snapshotFrame() captured into RGB24
 		bool readFrameRowRGB24(int y, uint8_t* dst) override;
 		void releaseSnapshot() override;
 
@@ -50,7 +58,7 @@ class WutEmulatorVideo : public EmulatorVideoDriver
 		void rebuildTexture(int width, int height);
 		void destroyTexture();
 		//! Converts the RGB565 frame into the live linear GX2 texture
-		void uploadFrame(const uint16_t* pixels, int width, int height, int pitch);
+		void uploadFrame(const uint16_t* pixels, int width, int height, int pitch, const uint8_t* changedLines);
 		void drawQuad();
 		//! Draws the overlay into the GamePad's context
 		void drawOverlay();
@@ -71,6 +79,7 @@ class WutEmulatorVideo : public EmulatorVideoDriver
 		float pixelAspectY = 1.0f;
 		void (*overlayFn)(void*) = nullptr;
 		void* overlayData = nullptr;
+		bool drawnFrameShown = false;
 		bool samplerDirty = true;
 		bool placementDirty = true;
 
@@ -89,6 +98,6 @@ class WutEmulatorVideo : public EmulatorVideoDriver
 		// Allocated by snapshotFrame(), freed by releaseSnapshot()
 		uint8_t* screenshotSnapshot = nullptr;
 		int snapWidth = 0, snapHeight = 0;
-		uint32_t snapPitch = 0; // texels/row, RGBA8, as snapshotted
+		uint32_t snapPitch = 0; // texels/row, RGB565, as snapshotted
 		float snapX = 0, snapY = 0, snapW = 0, snapH = 0; // canvas rect at capture
 };

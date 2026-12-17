@@ -21,8 +21,10 @@
 #include "cpu.h"
 #include "callback.h"
 #include "pic.h"
+#include "paging.h"
 #include "timer.h"
 #include "setup.h"
+#include "governor.h"
 
 #define PIC_QUEUESIZE 512
 
@@ -308,6 +310,29 @@ void PIC_ActivateIRQ(Bitu irq) {
 	}
 }
 
+void PIC_ResetIRQState(void) {
+	for (int p=0;p<2;p++) {
+		pics[p].irr=0;
+		pics[p].isr=0;pics[p].isrr=0xff;
+		pics[p].imr=0xff;pics[p].imrr=0;
+		pics[p].active_irq=8;
+		pics[p].vector_base=(p==0)?0x08:0x70;
+		pics[p].icw_index=0;pics[p].icw_words=0;
+		pics[p].special=false;pics[p].auto_eoi=false;
+		pics[p].rotate_on_auto_eoi=false;pics[p].single=false;
+		pics[p].request_issr=false;
+	}
+	PIC_IRQCheck=0;
+}
+
+Bit8u PIC_GetIMR(Bitu pic) {
+	return pics[pic&1].imr;
+}
+
+void PIC_SetIMR(Bitu pic,Bit8u val) {
+	pics[pic&1].set_imr(val);
+}
+
 void PIC_DeActivateIRQ(Bitu irq) {
 	Bitu t = irq>7 ? (irq - 8): irq;
 	PIC_Controller * pic=&pics[irq>7 ? 1 : 0];
@@ -337,10 +362,35 @@ static void inline master_startIRQ(Bitu i){
 	CPU_HW_Interrupt(master.vector_base + i);
 }
 
+#define PIC_NESTED_IRQ_MIN_STEPS 4096
+#define PIC_NESTED_MISC_MIN_STEPS 262144
+static Bit64u pic_last_nested_irq_steps = 0;
+static Bit64u pic_last_nested_misc_steps = 0;
+
 void PIC_runIRQs(void) {
 	if (!GETFLAG(IF)) return;
 	if (GCC_UNLIKELY(!PIC_IRQCheck)) return;
 	if (GCC_UNLIKELY(cpudecoder==CPU_Core_Normal_Trap_Run)) return;
+
+	if (GCC_UNLIKELY(PAGING_PfQueueDepth())) {
+		const Bit64u ps = PAGING_PfSteps();
+		const Bit8u ide = (slave.irr & slave.imrr) & slave.isrr & 0xC0;
+		const bool ide_due = ide &&
+			(ps - pic_last_nested_irq_steps >= PIC_NESTED_IRQ_MIN_STEPS);
+		const bool misc_due =
+			(ps - pic_last_nested_misc_steps >= PIC_NESTED_MISC_MIN_STEPS);
+		if (ide_due) {
+			pic_last_nested_irq_steps = ps;
+			const Bit8u n = (ide & 0x40) ? 6 : 7;
+			slave.start_irq(n);
+			master.start_irq(2);
+			CPU_HW_Interrupt(slave.vector_base + n);
+			PIC_IRQCheck = 0;
+			return;
+		}
+		if (!misc_due) return;
+		pic_last_nested_misc_steps = ps;
+	}
 
 	const Bit8u p = (master.irr & master.imrr)&master.isrr;
 	const Bit8u max = master.special?8:master.active_irq;
@@ -472,6 +522,7 @@ bool PIC_RunQueue(void) {
 	/* Check to see if a new millisecond needs to be started */
 	CPU_CycleLeft+=CPU_Cycles;
 	CPU_Cycles=0;
+	GOV_CHECK();
 	if (CPU_CycleLeft<=0) {
 		return false;
 	}
@@ -501,6 +552,7 @@ bool PIC_RunQueue(void) {
 			CPU_Cycles=CPU_CycleLeft;
 		}
 	} else CPU_Cycles=CPU_CycleLeft;
+	GOV_FIRST_SLICE();
 	CPU_CycleLeft-=CPU_Cycles;
 	if 	(PIC_IRQCheck)	PIC_runIRQs();
 	return true;

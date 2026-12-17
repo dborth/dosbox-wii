@@ -38,6 +38,7 @@
 #include "control.h"
 #include "SDL.h"
 #include "SDL_input.h"
+#include "fio_worker.h"
 #include "drivers/Platform.h"
 #include "drivers/AudioDriver.h"
 #include "drivers/EmulatorAudioDriver.h"
@@ -251,8 +252,14 @@ bool RestartRequested() {
 }
 
 bool TakeRestartRequest() {
-	const bool r = restartRequested;
+	bool r = restartRequested;
 	restartRequested = false;
+#if defined(__WIIU__)
+	if (r && FIOW_GaveUp()) {
+		LOG_MSG("DOS: a file call was given up on exit, not restarting");
+		r = false;
+	}
+#endif
 	return r;
 }
 

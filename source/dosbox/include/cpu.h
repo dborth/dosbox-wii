@@ -55,6 +55,9 @@ extern Bit32s CPU_OldCycleMax;
 extern Bit32s CPU_CyclePercUsed;
 extern Bit32s CPU_CycleLimit;
 extern Bit64s CPU_IODelayRemoved;
+extern int CPU_Exception_Level[0x20];
+void CPU_Exception_Level_Reset();
+extern int CPU_DF_Delivery_In_Progress;
 extern bool CPU_CycleAutoAdjust;
 extern bool CPU_SkipCycleAutoAdjust;
 extern Bitu CPU_AutoDetermineMode;
@@ -74,6 +77,10 @@ Bits CPU_Core_Dyn_X86_Run(void);
 Bits CPU_Core_Dyn_X86_Trap_Run(void);
 Bits CPU_Core_Dynrec_Run(void);
 Bits CPU_Core_Dynrec_Trap_Run(void);
+
+enum { JCFS_OTHER, JCFS_MAPPAGE, JCFS_CLEARTLB, JCFS_UNLINK, JCFS_ENABLE,
+       JCFS_CODEBIG, JCFS_N };
+void CPU_Core_Dynrec_JmpCacheFlush(Bitu src);
 
 void CPU_Enable_SkipAutoAdjust(void);
 void CPU_Disable_SkipAutoAdjust(void);
@@ -126,6 +133,8 @@ void CPU_HLT(Bitu oldeip);
 bool CPU_POPF(Bitu use32);
 bool CPU_PUSHF(Bitu use32);
 bool CPU_CLI(void);
+Bitu CPU_ForceV86FakeIO_In(Bitu port,Bitu len);
+void CPU_ForceV86FakeIO_Out(Bitu port,Bitu val,Bitu len);
 bool CPU_STI(void);
 
 bool CPU_IO_Exception(Bitu port,Bitu size);
@@ -165,6 +174,7 @@ void CPU_SetFlags(Bitu word,Bitu mask);
 
 
 #define EXCEPTION_UD			6
+#define EXCEPTION_DF			8
 #define EXCEPTION_TS			10
 #define EXCEPTION_NP			11
 #define EXCEPTION_SS			12
@@ -448,6 +458,7 @@ struct CPUBlock {
 	Bitu cpl;							/* Current Privilege */
 	Bitu mpl;
 	Bitu cr0;
+	Bitu cr4;
 	bool pmode;							/* Is Protected mode enabled */
 	GDTDescriptorTable gdt;
 	DescriptorTable idt;
@@ -472,6 +483,24 @@ struct CPUBlock {
 };
 
 extern CPUBlock cpu;
+
+static INLINE void CPU_SetCodeBig(bool big) {
+	if (cpu.code.big == big) return;
+	cpu.code.big = big;
+	CPU_Core_Dynrec_JmpCacheFlush(JCFS_CODEBIG);
+}
+
+#if defined(__WIIU__)
+extern Bitu paging_suplinks;
+void PAGING_DropSupervisorLinks(void);
+#endif
+
+static INLINE void CPU_SetCPL(Bitu cpl) {
+	cpu.cpl = cpl;
+#if defined(__WIIU__)
+	if (GCC_UNLIKELY(paging_suplinks) && cpl == 3) PAGING_DropSupervisorLinks();
+#endif
+}
 
 static INLINE void CPU_SetFlagsd(Bitu word) {
 	Bitu mask=cpu.cpl ? FMASK_NORMAL : FMASK_ALL;

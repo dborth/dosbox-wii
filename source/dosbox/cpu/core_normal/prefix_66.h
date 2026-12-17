@@ -148,14 +148,32 @@
 		reg_edi=Pop_32();break;
 	CASE_D(0x60)												/* PUSHAD */
 	{
-		Bitu tmpesp = reg_esp;
-		Push_32(reg_eax);Push_32(reg_ecx);Push_32(reg_edx);Push_32(reg_ebx);
-		Push_32(tmpesp);Push_32(reg_ebp);Push_32(reg_esi);Push_32(reg_edi);
+		uint32_t old_esp = reg_esp;
+		try {
+			Bitu tmpesp = reg_esp;
+			Push_32(reg_eax);Push_32(reg_ecx);Push_32(reg_edx);Push_32(reg_ebx);
+			Push_32(tmpesp);Push_32(reg_ebp);Push_32(reg_esi);Push_32(reg_edi);
+		}
+		catch (GuestPageFaultException &pf) {
+			(void)pf;
+			reg_esp = old_esp;
+			throw;
+		}
 	}; break;
 	CASE_D(0x61)												/* POPAD */
-		reg_edi=Pop_32();reg_esi=Pop_32();reg_ebp=Pop_32();Pop_32();//Don't save ESP
-		reg_ebx=Pop_32();reg_edx=Pop_32();reg_ecx=Pop_32();reg_eax=Pop_32();
-		break;
+	{
+		uint32_t old_esp = reg_esp;
+		try {
+			reg_edi=Pop_32();reg_esi=Pop_32();reg_ebp=Pop_32();Pop_32();//Don't save ESP
+			reg_ebx=Pop_32();reg_edx=Pop_32();reg_ecx=Pop_32();reg_eax=Pop_32();
+		}
+		catch (GuestPageFaultException &pf) {
+			(void)pf;
+			reg_esp = old_esp;
+			throw;
+		}
+	}
+	break;
 	CASE_D(0x62)												/* BOUND Ed */
 		{
 			Bit32s bound_min, bound_max;
@@ -351,10 +369,18 @@
 		}
 	CASE_D(0x8f)												/* POP Ed */
 		{
-			Bit32u val=Pop_32();
-			GetRM;
-			if (rm >= 0xc0 ) {GetEArd;*eard=val;}
-			else {GetEAa;SaveMd(eaa,val);}
+			uint32_t old_esp = reg_esp;
+			try {
+				Bit32u val=Pop_32();
+				GetRM;
+				if (rm >= 0xc0 ) {GetEArd;*eard=val;}
+				else {GetEAa;SaveMd(eaa,val);}
+			}
+			catch (GuestPageFaultException &pf) {
+				(void)pf;
+				reg_esp = old_esp;
+				throw;
+			}
 			break;
 		}
 	CASE_D(0x91)												/* XCHG ECX,EAX */
@@ -454,9 +480,20 @@
 	CASE_D(0xc1)												/* GRP2 Ed,Ib */
 		GRP2D(Fetchb());break;
 	CASE_D(0xc2)												/* RETN Iw */
-		reg_eip=Pop_32();
-		reg_esp+=Fetchw();
-		continue;
+		{
+			uint32_t old_esp = reg_esp;
+			try {
+				uint32_t new_eip = Pop_32();
+				reg_esp += Fetchw();
+				reg_eip = new_eip;
+			}
+			catch (GuestPageFaultException &pf) {
+				(void)pf;
+				reg_esp = old_esp; /* restore stack pointer */
+				throw;
+			}
+			continue;
+		}
 	CASE_D(0xc3)												/* RETN */
 		reg_eip=Pop_32();
 		continue;
@@ -493,10 +530,20 @@
 		}
 		break;
 	CASE_D(0xc9)												/* LEAVE */
-		reg_esp&=cpu.stack.notmask;
-		reg_esp|=(reg_ebp&cpu.stack.mask);
-		reg_ebp=Pop_32();
-		break;
+		{
+			uint32_t old_esp = reg_esp;
+			reg_esp&=cpu.stack.notmask;
+			reg_esp|=(reg_ebp&cpu.stack.mask);
+			try {
+				reg_ebp=Pop_32();
+			}
+			catch (GuestPageFaultException &pf) {
+				(void)pf;
+				reg_esp = old_esp;
+				throw;
+			}
+			break;
+		}
 	CASE_D(0xca)												/* RETF Iw */
 		{ 
 			Bitu words=Fetchw();
@@ -569,8 +616,8 @@
 	CASE_D(0xe8)												/* CALL Jd */
 		{ 
 			Bit32s addip=Fetchds();
+			Push_32(GETIP);
 			SAVEIP;
-			Push_32(reg_eip);
 			reg_eip+=addip;
 			continue;
 		}
@@ -663,10 +710,14 @@
 				RMEd(DECD);
 				break;
 			case 0x02:											/* CALL NEAR Ed */
-				if (rm >= 0xc0 ) {GetEArd;reg_eip=*eard;}
-				else {GetEAa;reg_eip=LoadMd(eaa);}
-				Push_32(GETIP);
-				continue;
+				{
+					Bit32u target;
+					if (rm >= 0xc0 ) {GetEArd;target=*eard;}
+					else {GetEAa;target=LoadMd(eaa);}
+					Push_32(GETIP);
+					reg_eip=target;
+					continue;
+				}
 			case 0x03:											/* CALL FAR Ed */
 				{
 					if (rm >= 0xc0) goto illegal_opcode;

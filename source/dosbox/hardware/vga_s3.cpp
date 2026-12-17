@@ -20,9 +20,13 @@
 #include "dosbox.h"
 #include "inout.h"
 #include "vga.h"
+#include "vga_dirty.h"
 #include "mem.h"
 
 void SVGA_S3_WriteCRTC(Bitu reg,Bitu val,Bitu iolen) {
+	#if defined(__WIIU__)
+	if (reg >= 0x45 && reg <= 0x4f) VGA_DirtyCursorTouch();
+	#endif
 	switch (reg) {
 	case 0x31:	/* CR31 Memory Configuration */
 //TODO Base address
@@ -479,11 +483,11 @@ Bitu SVGA_S3_ReadSEQ(Bitu reg,Bitu iolen) {
 	case 0x08:		/* PLL Unlock */
 		return vga.s3.pll.lock;
 	case 0x10:		/* Memory PLL Data Low */
-		return vga.s3.mclk.n || (vga.s3.mclk.r << 5);
+		return vga.s3.mclk.n | (vga.s3.mclk.r << 5);
 	case 0x11:		/* Memory PLL Data High */
 		return vga.s3.mclk.m;
 	case 0x12:		/* Video PLL Data Low */
-		return vga.s3.clk[3].n || (vga.s3.clk[3].r << 5);
+		return vga.s3.clk[3].n | (vga.s3.clk[3].r << 5);
 	case 0x13:		/* Video Data High */
 		return vga.s3.clk[3].m;
 	case 0x15:

@@ -1,0 +1,530 @@
+#version 450
+
+//  Copyright (C) 2026  Baptiste Mazin (https://github.com/Etsitpab)
+//
+//  This program is free software; you can redistribute it and/or modify
+//  it under the terms of the GNU General Public License as published by
+//  the Free Software Foundation; either version 2 of the License, or
+//  (at your option) any later version.
+//
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//  GNU General Public License for more details.
+//
+//  You should have received a copy of the GNU General Public License along
+//  with this program; if not, write to the Free Software Foundation, Inc.,
+//  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+
+#extension GL_ARB_separate_shader_objects : require
+
+layout(location = 0) in vec4 v_color;
+layout(location = 1) in vec3 v_gxfb;
+layout(location = 2) in vec4 v_texcoord0;
+layout(location = 3) in vec4 v_misc1;
+layout(location = 4) in vec4 v_texcoord1;
+layout(location = 6) in vec4 v_misc0;
+#define v_fogblend  (v_misc0.x)
+#define v_lodblend0 (v_misc0.y)
+#define v_lodblend1 (v_misc0.z)
+#define v_itw       (v_misc0.w)
+#define v_lodbase0  (v_misc1.x)
+#define v_lodbase1  (v_misc1.y)
+
+layout(binding = 0) uniform sampler2D tex0;
+layout(binding = 1) uniform sampler2D tex1;
+layout(binding = 2) uniform sampler2D lfbAux;
+layout(binding = 3) uniform sampler2D auxOwn;
+
+layout(location = 0) out vec4 fragColor;
+
+layout(binding = 0) uniform ModeBlock {
+    int tc0_zero_other;
+    int tc0a_zero_other;
+    int tc0_sub_clocal;
+    int tc0a_sub_clocal;
+    int tc0_mselect;
+    int tc0a_mselect;
+    int tc0_reverse_blend;
+    int tc0a_reverse_blend;
+    int tc0_add_aclocal;
+    int tc0a_add_aclocal;
+    int tc0_invert_output;
+    int tc0a_invert_output;
+
+    int tc1_zero_other;
+    int tc1a_zero_other;
+    int tc1_sub_clocal;
+    int tc1a_sub_clocal;
+    int tc1_mselect;
+    int tc1a_mselect;
+    int tc1_reverse_blend;
+    int tc1a_reverse_blend;
+    int tc1_add_aclocal;
+    int tc1a_add_aclocal;
+    int tc1_invert_output;
+    int tc1a_invert_output;
+
+    int cc_rgbselect;
+    int cc_aselect;
+    int cc_localselect;
+    int cc_localselect_override;
+    int cca_localselect;
+    int cc_zero_other;
+    int cca_zero_other;
+    int cc_sub_clocal;
+    int cca_sub_clocal;
+    int cc_mselect;
+    int cca_mselect;
+    int cc_reverse_blend;
+    int cca_reverse_blend;
+    int cc_add_aclocal;
+    int cca_add_aclocal;
+    int cc_invert_output;
+    int cca_invert_output;
+
+    int alpha_test_enable;
+    int alpha_function;
+
+    int chromakey_enable;
+
+    int fog_enable;
+    int fog_constant;
+    int fog_add;
+    int fog_mult;
+    int fog_zalpha;
+
+    int texcount;
+
+    int tc0_clamp_negw;
+    int tc1_clamp_negw;
+
+    int fog_dmask;
+    int fog_zones;
+
+    int aux_enable;
+    int aux_func;
+    int aux_w;
+    int aux_h;
+
+    int tc0_lodbias;
+    int tc1_lodbias;
+    int tc0_lodmin;
+    int tc0_lodmax;
+    int tc1_lodmin;
+    int tc1_lodmax;
+    int tc0_lodmask;
+    int tc1_lodmask;
+    int tc0_persp;
+    int tc1_persp;
+    int tc0_loddith;
+    int tc1_loddith;
+    int tc0_nlvls;
+    int tc1_nlvls;
+    int tc0_lvlmin;
+    int tc1_lvlmin;
+
+    int depth_src_za;
+
+    int dither_en;
+    int dither_2x2;
+
+    int aux_req_flag;
+
+    int mark_pass;
+
+    vec4 auxOwnXform;
+
+    int dither_yadj;
+
+    int depth_wbuf;
+    int depth_bias;
+
+    int cc_rgbzw_clamp;
+
+    int dsc_pw;
+    int aux_gen;
+};
+
+layout(binding = 1) uniform DrawBlock {
+    vec4 color0;
+    vec4 color1;
+    vec4 chromaKey;
+    vec4 chromaRange;
+    float alphaRef;
+    float zaColor;
+    vec4 fogColor;
+    ivec4 fogtbl_blend[4];
+    ivec4 fogtbl_delta[4];
+};
+
+const int dither_mx4[16] = int[16](
+     0,  8,  2, 10,
+    12,  4, 14,  6,
+     3, 11,  1,  9,
+    15,  7, 13,  5);
+const int dither_mx2[16] = int[16](
+     2, 10,  2, 10,
+    14,  6, 14,  6,
+     2, 10,  2, 10,
+    14,  6, 14,  6);
+
+const int lod_dither_mx[16] = int[16](
+     0,  8,  2, 10,
+    12,  4, 14,  6,
+     3, 11,  1,  9,
+    15,  7, 13,  5);
+
+vec4 voodooTexLod(sampler2D tex, vec4 tc, float lodw, float lodadj,
+                  float lodbase,
+                  int lodbias, int lodmin, int lodmax,
+                  int lodmask, int persp, int loddith,
+                  int nlvls, int lvlmin)
+{
+    if (nlvls <= 1)
+        return textureProjLod(tex, tc, 0.0);
+
+    float lod;
+    if (persp != 0) {
+        float aw = abs(lodw);
+        float wlog = (aw > 0.0) ? (lodadj - log2(aw)) * 256.0
+                                : 1000.0 * 256.0;
+        lod = wlog + lodbase;
+    } else {
+        lod = lodbase;
+    }
+    lod += float(lodbias);
+    if (loddith != 0) {
+        int gy = int(v_gxfb.y);
+        int dy = (dither_yadj >= 0) ? ((dither_yadj - gy) & 3)
+                                  : (gy & 3);
+        ivec2 d = ivec2(int(v_gxfb.x) & 3, dy);
+        lod += float(lod_dither_mx[d.y * 4 + d.x] << 4);
+    }
+    lod = clamp(lod, float(lodmin), float(lodmax));
+    int il = int(floor(lod / 256.0));
+    il = clamp(il, 0, 8);
+    if (((lodmask >> il) & 1) == 0)
+        il = min(il + 1, 8);
+    float hwlod = float(il - lvlmin);
+    hwlod = clamp(hwlod, 0.0, float(nlvls - 1));
+    return textureProjLod(tex, tc, hwlod);
+}
+
+vec4 texCombine(vec4 cother, vec4 clocal,
+    int zero_other, int zeroa_other,
+    int sub_clocal, int suba_clocal,
+    int mselect, int ma_select,
+    int reverse_blend, int reversea_blend,
+    int add_aclocal, int adda_aclocal,
+    int invert_output, int inverta_output,
+    float lodblend)
+{
+    vec4 tt;
+    vec4 blend;
+
+    tt.rgb = (zero_other != 0) ? vec3(0.0) : cother.rgb;
+    tt.a   = (zeroa_other != 0) ? 0.0 : cother.a;
+
+    if (sub_clocal != 0)  tt.rgb -= clocal.rgb;
+    if (suba_clocal != 0) tt.a   -= clocal.a;
+
+    if      (mselect == 0) blend.rgb = vec3(0.0);
+    else if (mselect == 1) blend.rgb = clocal.rgb;
+    else if (mselect == 2) blend.rgb = vec3(cother.a);
+    else if (mselect == 3) blend.rgb = vec3(clocal.a);
+    else                   blend.rgb = vec3(lodblend);
+
+    if      (ma_select == 0) blend.a = 0.0;
+    else if (ma_select == 1) blend.a = clocal.a;
+    else if (ma_select == 2) blend.a = cother.a;
+    else if (ma_select == 3) blend.a = clocal.a;
+    else                     blend.a = lodblend;
+
+    if (reverse_blend == 0)  blend.rgb = vec3(1.0) - blend.rgb;
+    if (reversea_blend == 0) blend.a   = 1.0 - blend.a;
+
+    tt *= blend;
+
+    if      (add_aclocal == 1) tt.rgb += clocal.rgb;
+    else if (add_aclocal == 2) tt.rgb += vec3(clocal.a);
+    if (adda_aclocal != 0)     tt.a   += clocal.a;
+
+    clocal = tt;
+
+    if (invert_output != 0)  clocal.rgb = vec3(1.0) - clocal.rgb;
+    if (inverta_output != 0) clocal.a   = 1.0 - clocal.a;
+
+    return clocal;
+}
+
+void main()
+{
+    float fragz = v_gxfb.z;
+    if (depth_wbuf != 0) {
+        int wf;
+        if (v_itw < 0.0 || v_itw >= 1.0) {
+            wf = 0;
+        } else {
+            uint temp = uint(min(v_itw, 0.99999994) * 4294967296.0);
+            if (temp < 0x10000u) {
+                wf = 0xffff;
+            } else {
+                uint t2 = temp;
+                int clz = 0;
+                if (t2 <= 0x00FFFFFFu) { clz += 8; t2 <<= 8; }
+                if (t2 <= 0x0FFFFFFFu) { clz += 4; t2 <<= 4; }
+                if (t2 <= 0x3FFFFFFFu) { clz += 2; t2 <<= 2; }
+                if (t2 <= 0x7FFFFFFFu) { clz += 1; }
+                int wf0 = (clz << 12)
+                        | int((~temp >> (19 - clz)) & 0xfffu);
+                wf = (wf0 < 0xffff) ? wf0 + 1 : 0xffff;
+            }
+        }
+        if (depth_bias != 0) {
+            int zb = int(zaColor * 65535.0 + 0.5);
+            if (zb > 32767) zb -= 65536;
+            wf = clamp(wf + zb, 0, 0xffff);
+        }
+        fragz = float(wf) * (1.0 / 65535.0);
+    }
+    if (dsc_pw != 0) fragz = v_itw;
+    gl_FragDepth = max(fragz, 1e-5);
+
+    if (aux_enable != 0) {
+        vec2 auv = v_gxfb.xy / vec2(float(aux_w), float(aux_h));
+        vec2 aux = texture(lfbAux, auv).rg;
+        float own = texelFetch(auxOwn,
+            ivec2(v_gxfb.xy * auxOwnXform.xy + auxOwnXform.zw), 0).r;
+        bool flag_on = (aux_gen == 0) ? (aux.g > 0.5)
+                     : (int(aux.g * 65535.0 + 0.5) == aux_gen);
+        bool lfb_flag = flag_on && own < 0.5;
+        if (aux_req_flag != 0 && !lfb_flag) discard;
+        if (lfb_flag) {
+            float zsrc = (depth_src_za != 0) ? zaColor : fragz;
+            int zi = int(clamp(zsrc, 0.0, 1.0) * 65535.0 + 0.5);
+            int ai = int(clamp(aux.r,   0.0, 1.0) * 65535.0 + 0.5);
+            bool ok = true;
+            if      (aux_func == 0) ok = false;
+            else if (aux_func == 1) ok = zi <  ai;
+            else if (aux_func == 2) ok = zi == ai;
+            else if (aux_func == 3) ok = zi <= ai;
+            else if (aux_func == 4) ok = zi >  ai;
+            else if (aux_func == 5) ok = zi != ai;
+            else if (aux_func == 6) ok = zi >= ai;
+            if (!ok) discard;
+        }
+    }
+
+    vec4 pixel  = vec4(0.0);
+    vec4 texel  = vec4(1.0);
+    vec4 clocal = vec4(1.0);
+    vec4 cother = vec4(0.0);
+    vec4 tt     = vec4(0.0);
+    vec4 blend  = vec4(0.0);
+
+    if (texcount >= 2) {
+        vec4 tc1 = v_texcoord1;
+        float ow1 = tc1.w;
+        if (tc1_clamp_negw != 0 && tc1.w < 0.0) tc1 = vec4(0.0, 0.0, 0.0, 1.0);
+        clocal = voodooTexLod(tex1, tc1, ow1, v_texcoord1.z, v_lodbase1,
+                              tc1_lodbias, tc1_lodmin, tc1_lodmax,
+                              tc1_lodmask, tc1_persp, tc1_loddith,
+                              tc1_nlvls, tc1_lvlmin);
+        clocal = texCombine(cother, clocal,
+            tc1_zero_other, tc1a_zero_other,
+            tc1_sub_clocal, tc1a_sub_clocal,
+            tc1_mselect, tc1a_mselect,
+            tc1_reverse_blend, tc1a_reverse_blend,
+            tc1_add_aclocal, tc1a_add_aclocal,
+            tc1_invert_output, tc1a_invert_output,
+            v_lodblend1);
+        cother = clocal;
+        texel  = clocal;
+    }
+
+    if (texcount >= 1) {
+        vec4 tc0 = v_texcoord0;
+        float ow0 = tc0.w;
+        if (tc0_clamp_negw != 0 && tc0.w < 0.0) tc0 = vec4(0.0, 0.0, 0.0, 1.0);
+        clocal = voodooTexLod(tex0, tc0, ow0, v_texcoord0.z, v_lodbase0,
+                              tc0_lodbias, tc0_lodmin, tc0_lodmax,
+                              tc0_lodmask, tc0_persp, tc0_loddith,
+                              tc0_nlvls, tc0_lvlmin);
+        clocal = texCombine(cother, clocal,
+            tc0_zero_other, tc0a_zero_other,
+            tc0_sub_clocal, tc0a_sub_clocal,
+            tc0_mselect, tc0a_mselect,
+            tc0_reverse_blend, tc0a_reverse_blend,
+            tc0_add_aclocal, tc0a_add_aclocal,
+            tc0_invert_output, tc0a_invert_output,
+            v_lodblend0);
+        texel = clocal;
+    }
+
+    vec4 icol;
+    if (cc_rgbzw_clamp != 0) {
+        icol = clamp(v_color, 0.0, 1.0);
+    } else {
+        ivec4 iw = ivec4(floor(v_color * 255.0)) & 0xfff;
+        ivec4 ib = iw & 0xff;
+        if (iw.r == 0xfff) ib.r = 0; else if (iw.r == 0x100) ib.r = 0xff;
+        if (iw.g == 0xfff) ib.g = 0; else if (iw.g == 0x100) ib.g = 0xff;
+        if (iw.b == 0xfff) ib.b = 0; else if (iw.b == 0x100) ib.b = 0xff;
+        if (iw.a == 0xfff) ib.a = 0; else if (iw.a == 0x100) ib.a = 0xff;
+        icol = vec4(ib) * (1.0 / 255.0);
+    }
+
+    if      (cc_rgbselect == 0) cother = icol;
+    else if (cc_rgbselect == 1) cother = texel;
+    else if (cc_rgbselect == 1) cother = texel;
+    else if (cc_rgbselect == 2) cother = color1;
+    else                        cother = vec4(0.0);
+
+    if (chromakey_enable != 0) {
+        if (distance(cother.rgb, chromaKey.rgb) < 0.0001)
+            discard;
+    }
+
+    if      (cc_aselect == 0) cother.a = icol.a;
+    else if (cc_aselect == 1) cother.a = texel.a;
+    else if (cc_aselect == 2) cother.a = color1.a;
+    else                      cother.a = 0.0;
+
+    if (alpha_test_enable != 0) {
+        if      (alpha_function == 0) discard;
+        else if (alpha_function == 1) { if (cother.a >= alphaRef) discard; }
+        else if (alpha_function == 2) { if (distance(cother.a, alphaRef) > 0.0001) discard; }
+        else if (alpha_function == 3) { if (cother.a >  alphaRef) discard; }
+        else if (alpha_function == 4) { if (cother.a <= alphaRef) discard; }
+        else if (alpha_function == 5) { if (distance(cother.a, alphaRef) < 0.0001) discard; }
+        else if (alpha_function == 6) { if (cother.a <  alphaRef) discard; }
+    }
+
+    if (cc_localselect_override == 0) {
+        clocal = (cc_localselect == 0) ? icol : color0;
+    } else {
+        clocal = (texel.a < 0.5) ? icol : color0;
+    }
+
+    if      (cca_localselect == 0) clocal.a = icol.a;
+    else if (cca_localselect == 1) clocal.a = color0.a;
+    else if (cca_localselect == 2) clocal.a = icol.a;
+
+    tt.rgb = (cc_zero_other == 0)  ? cother.rgb : vec3(0.0);
+    tt.a   = (cca_zero_other == 0) ? cother.a   : 0.0;
+
+    if (cc_sub_clocal != 0)  tt.rgb -= clocal.rgb;
+    if (cca_sub_clocal != 0) tt.a   -= clocal.a;
+
+    if      (cc_mselect == 0) blend.rgb = vec3(0.0);
+    else if (cc_mselect == 1) blend.rgb = clocal.rgb;
+    else if (cc_mselect == 2) blend.rgb = vec3(cother.a);
+    else if (cc_mselect == 3) blend.rgb = vec3(clocal.a);
+    else if (cc_mselect == 4) blend.rgb = vec3(texel.a);
+    else                      blend.rgb = texel.rgb;
+
+    if      (cca_mselect == 0) blend.a = 0.0;
+    else if (cca_mselect == 1) blend.a = clocal.a;
+    else if (cca_mselect == 2) blend.a = cother.a;
+    else if (cca_mselect == 3) blend.a = clocal.a;
+    else                       blend.a = texel.a;
+
+    if (cc_reverse_blend == 0)  blend.rgb = vec3(1.0) - blend.rgb;
+    if (cca_reverse_blend == 0) blend.a   = 1.0 - blend.a;
+
+    tt *= blend;
+
+    if      (cc_add_aclocal == 1) tt.rgb += clocal.rgb;
+    else if (cc_add_aclocal == 2) tt.rgb += vec3(clocal.a);
+    if (cca_add_aclocal != 0)     tt.a   += clocal.a;
+
+    pixel = tt;
+
+    if (cc_invert_output != 0)  pixel.rgb = vec3(1.0) - tt.rgb;
+    if (cca_invert_output != 0) pixel.a   = 1.0 - tt.a;
+
+    if (fog_enable != 0) {
+        vec4 ff;
+
+        if (fog_constant != 0) {
+            ff = fogColor;
+        } else {
+            ff = (fog_add == 0) ? fogColor : vec4(0.0);
+            if (fog_mult == 0) ff -= pixel;
+
+            float fogblend;
+            if (fog_zalpha == 0) {
+                int wf;
+                if (v_fogblend < 0.0 || v_fogblend >= 1.0) {
+                    wf = 0;
+                } else {
+                    uint temp = uint(min(v_fogblend, 0.99999994)
+                                     * 4294967296.0);
+                    if (temp < 0x10000u) {
+                        wf = 0xffff;
+                    } else {
+                        uint t2 = temp;
+                        int clz = 0;
+                        if (t2 <= 0x00FFFFFFu) { clz += 8; t2 <<= 8; }
+                        if (t2 <= 0x0FFFFFFFu) { clz += 4; t2 <<= 4; }
+                        if (t2 <= 0x3FFFFFFFu) { clz += 2; t2 <<= 2; }
+                        if (t2 <= 0x7FFFFFFFu) { clz += 1; }
+                        int wf0 = (clz << 12)
+                                | int((~temp >> (19 - clz)) & 0xfffu);
+                        wf = (wf0 < 0xffff) ? wf0 + 1 : 0xffff;
+                    }
+                }
+                int idx = wf >> 10;
+                const int i4 = idx >> 4;
+                const int c4 = (idx >> 2) & 3;
+                const int sh = (idx & 3) * 8;
+                ivec4 dw = i4 == 0 ? fogtbl_delta[0] :
+                           i4 == 1 ? fogtbl_delta[1] :
+                           i4 == 2 ? fogtbl_delta[2] : fogtbl_delta[3];
+                int delta = (((c4 == 0) ? dw.x : (c4 == 1) ? dw.y :
+                              (c4 == 2) ? dw.z : dw.w) >> sh) & 0xff;
+                int dv = (delta & fog_dmask) * ((wf >> 2) & 0xff);
+                if (fog_zones != 0 && (delta & 2) != 0)
+                    dv = -((dv + 1023) >> 10);
+                else
+                    dv = dv >> 10;
+                ivec4 bw = i4 == 0 ? fogtbl_blend[0] :
+                           i4 == 1 ? fogtbl_blend[1] :
+                           i4 == 2 ? fogtbl_blend[2] : fogtbl_blend[3];
+                int fb = (((c4 == 0) ? bw.x : (c4 == 1) ? bw.y :
+                           (c4 == 2) ? bw.z : bw.w) >> sh) & 0xff;
+                fogblend = float(fb + dv + 1) * (1.0 / 256.0);
+            }
+            else if (fog_zalpha == 1) fogblend = icol.a;
+            else                      fogblend = v_fogblend;
+
+            ff *= fogblend;
+
+            if (fog_mult == 0)
+                pixel.rgb += ff.rgb;
+            else
+                pixel.rgb = ff.rgb;
+        }
+    }
+
+    if (dither_en != 0) {
+        ivec2 fc = ivec2(floor(v_gxfb.xy));
+        int dy = (dither_yadj >= 0) ? ((dither_yadj - fc.y) & 3)
+                                  : (fc.y & 3);
+        int mi = dy * 4 + (fc.x & 3);
+        int d = (dither_2x2 != 0) ? dither_mx2[mi] : dither_mx4[mi];
+        int r8 = int(clamp(pixel.r, 0.0, 1.0) * 255.0 + 0.5);
+        int g8 = int(clamp(pixel.g, 0.0, 1.0) * 255.0 + 0.5);
+        int b8 = int(clamp(pixel.b, 0.0, 1.0) * 255.0 + 0.5);
+        int rd = ((r8 << 1) - (r8 >> 4) + (r8 >> 7) + d) >> 1;
+        int gd = ((g8 << 2) - (g8 >> 4) + (g8 >> 6) + d) >> 2;
+        int bd = ((b8 << 1) - (b8 >> 4) + (b8 >> 7) + d) >> 1;
+        pixel.rgb = vec3(float(rd >> 3) / 31.0,
+                         float(gd >> 2) / 63.0,
+                         float(bd >> 3) / 31.0);
+    }
+
+    if (mark_pass == 1) pixel = vec4(1.0, 0.0, 0.0, 1.0);
+    fragColor = pixel;
+}

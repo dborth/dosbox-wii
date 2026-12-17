@@ -23,6 +23,18 @@
  * Each source pixel is written through SCALERFUNC (SCALERWIDTH x SCALERHEIGHT
  * output pixels). */
 static void conc4d(SCALERNAME,SBPP,DBPP,R)(const void *s) {
+#ifdef RENDER_NULL_INPUT
+	if (!s) {
+		render.scale.cacheRead += render.scale.cachePitch;
+#if defined(SCALERLINEAR) 
+		Bitu skipLines = SCALERHEIGHT;
+#else
+		Bitu skipLines = Scaler_Aspect[ render.scale.outLine++ ];
+#endif
+		ScalerAddLines( 0, skipLines );
+		return;
+	}
+#endif
 	/* Clear the complete line marker */
 	Bitu hadChange = 0;
 	const SRCTYPE *src = (SRCTYPE*)s;

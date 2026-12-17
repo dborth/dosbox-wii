@@ -686,6 +686,7 @@ bool fatDrive::allocateCluster(Bit32u useCluster, Bit32u prevCluster) {
 
 fatDrive::fatDrive(const char *sysFilename, Bit32u bytesector, Bit32u cylsector, Bit32u headscyl, Bit32u cylinders, Bit32u startSector) {
 	created_successfully = true;
+	loadedDisk = NULL;
 	FILE *diskfile;
 	Bit32u filesize;
 	bool is_hdd;
@@ -911,6 +912,14 @@ bool fatDrive::isRemovable(void) { return false; }
 Bits fatDrive::UnMount(void) {
 	delete this;
 	return 0;
+}
+
+fatDrive::~fatDrive() {
+	if (!loadedDisk) return;
+	for (Bitu i = 0; i < MAX_DISK_IMAGES; i++) if (imageDiskList[i] == loadedDisk) return;
+	for (Bitu i = 0; i < MAX_SWAPPABLE_DISKS; i++) if (diskSwap[i] == loadedDisk) return;
+	delete loadedDisk;
+	loadedDisk = NULL;
 }
 
 Bit8u fatDrive::GetMediaByte(void) { return loadedDisk->GetBiosType(); }

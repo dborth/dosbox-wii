@@ -81,14 +81,48 @@ public:
 	Bitu flags;
 };
 
+struct GuestPageFaultException {
+	PhysPt lin_addr;
+	Bitu   faultcode;
+	GuestPageFaultException(PhysPt l,Bitu c) : lin_addr(l),faultcode(c) {}
+};
+
+extern bool pf_throw_armed;
+
+Bitu   PAGING_PfQueueDepth(void);
+Bit64u PAGING_PfSteps(void);
+
+void   PAGING_PfUnwindReset(void);
+
+struct PFThrowArm {
+	bool old;
+	PFThrowArm()  : old(pf_throw_armed) { pf_throw_armed=true;  }
+	~PFThrowArm() { pf_throw_armed=old; }
+};
+
+extern Bitu drc_jit_active;
+extern Bitu drc_in_delivery;
+
+struct PFThrowDisarm {
+	bool old;
+	PFThrowDisarm()  : old(pf_throw_armed) { pf_throw_armed=false; drc_in_delivery++; }
+	~PFThrowDisarm() { pf_throw_armed=old; drc_in_delivery--; }
+};
+
 /* Some other functions */
 void PAGING_Enable(bool enabled);
 bool PAGING_Enabled(void);
+bool PAGING_PFResolutionActive(void);
 
 Bitu PAGING_GetDirBase(void);
 void PAGING_SetDirBase(Bitu cr3);
 void PAGING_InitTLB(void);
 void PAGING_ClearTLB(void);
+void PAGING_ClearTLBKeepJC(void);
+bool PAGING_RangeIdentity(Bitu lin_page,Bitu count);
+void PAGING_UnlinkPhysAliases(Bitu phys_page,Bitu except_lin_page);
+bool PAGING_IdentityMapped(void);
+bool PAGING_A0Identity(void);
 
 void PAGING_LinkPage(Bitu lin_page,Bitu phys_page);
 void PAGING_LinkPage_ReadOnly(Bitu lin_page,Bitu phys_page);
@@ -133,6 +167,71 @@ struct X86_PageEntryBlock{
 	Bit32u		base:20;
 #endif
 } GCC_ATTRIBUTE(packed);
+
+struct X86_PageDirEntryBlock{
+#ifdef WORDS_BIGENDIAN
+	Bit32u		base:20;
+	Bit32u		avl:3;
+	Bit32u		g:1;
+	Bit32u		ps:1;
+	Bit32u		d:1;
+	Bit32u		a:1;
+	Bit32u		pcd:1;
+	Bit32u		pwt:1;
+	Bit32u		us:1;
+	Bit32u		wr:1;
+	Bit32u		p:1;
+#else
+	Bit32u		p:1;
+	Bit32u		wr:1;
+	Bit32u		us:1;
+	Bit32u		pwt:1;
+	Bit32u		pcd:1;
+	Bit32u		a:1;
+	Bit32u		d:1;
+	Bit32u		ps:1;
+	Bit32u		g:1;
+	Bit32u		avl:3;
+	Bit32u		base:20;
+#endif
+} GCC_ATTRIBUTE(packed);
+
+struct X86_PageDir4MBEntryBlock{
+#ifdef WORDS_BIGENDIAN
+	Bit32u		base22:10;
+	Bit32u		reserved:1;
+	Bit32u		base32:8;
+	Bit32u		pat:1;
+	Bit32u		avl:3;
+	Bit32u		g:1;
+	Bit32u		ps:1;
+	Bit32u		d:1;
+	Bit32u		a:1;
+	Bit32u		pcd:1;
+	Bit32u		pwt:1;
+	Bit32u		us:1;
+	Bit32u		wr:1;
+	Bit32u		p:1;
+#else
+	Bit32u		p:1;
+	Bit32u		wr:1;
+	Bit32u		us:1;
+	Bit32u		pwt:1;
+	Bit32u		pcd:1;
+	Bit32u		a:1;
+	Bit32u		d:1;
+	Bit32u		ps:1;
+	Bit32u		g:1;
+	Bit32u		avl:3;
+	Bit32u		pat:1;
+	Bit32u		base32:8;
+	Bit32u		reserved:1;
+	Bit32u		base22:10;
+#endif
+	Bitu getBase(Bitu lin_page) const {
+		return (base22 << 10) + (lin_page & 0x3ff);
+	}
+} GCC_ATTRIBUTE(packed);
 #ifdef _MSC_VER
 #pragma pack ()
 #endif
@@ -141,6 +240,8 @@ struct X86_PageEntryBlock{
 union X86PageEntry {
 	Bit32u load;
 	X86_PageEntryBlock block;
+	X86_PageDirEntryBlock dirblock;
+	X86_PageDir4MBEntryBlock dirblock4mb;
 };
 
 #if !defined(USE_FULL_TLB)
@@ -178,12 +279,18 @@ struct PagingBlock {
 	} links;
 	Bit32u		firstmb[LINK_START];
 	bool		enabled;
+	bool		identity_mapped;
+	Bitu		identity_cr3;
 };
 
 extern PagingBlock paging; 
 
 /* Some support functions */
 
+#define MEM_HWWIN_SLOTS 8
+void MEM_SetHWWindow(Bitu page, Bitu pages, PageHandler *handler);
+int MEM_AddHWWindow(Bitu page, Bitu pages, PageHandler *handler);
+void MEM_ClearHWWindow(Bitu page);
 PageHandler * MEM_GetPageHandler(Bitu phys_page);
 
 
@@ -260,6 +367,35 @@ static INLINE PhysPt PAGING_GetPhysicalAddress(PhysPt linAddr) {
 	tlb_entry *entry = get_tlb_entry(linAddr);
 	return (entry->phys_page<<12)|(linAddr&0xfff);
 }
+#endif
+
+static INLINE void PAGING_TlbWriteDirect(PhysPt lin_addr, HostPt page_base) {
+	const PhysPt lin_base = lin_addr & ~(PhysPt)0xfffu;
+#if defined(USE_FULL_TLB)
+	paging.tlb.write[lin_addr >> 12] = page_base - lin_base;
+#else
+	get_tlb_entry(lin_addr)->write = page_base - lin_base;
+#endif
+}
+
+static INLINE void PAGING_TlbWriteClear(PhysPt lin_addr) {
+#if defined(USE_FULL_TLB)
+	paging.tlb.write[lin_addr >> 12] = 0;
+#else
+	get_tlb_entry(lin_addr)->write = 0;
+#endif
+}
+
+static INLINE PhysPt PAGING_TlbPhysPage(PhysPt lin_addr) {
+#if defined(USE_FULL_TLB)
+	return paging.tlb.phys_page[lin_addr >> 12];
+#else
+	return get_tlb_entry(lin_addr)->phys_page;
+#endif
+}
+
+#if defined(__WIIU__)
+void PAGING_ReprotectWrites(PageHandler *handler);
 #endif
 
 /* Special inlined memory reading/writing */

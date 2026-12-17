@@ -24,6 +24,10 @@
 #define RENDER_SKIP_CACHE	16
 //Enable this for scalers to support 0 input for empty lines
 //#define RENDER_NULL_INPUT
+#if defined(__WIIU__)
+#define RENDER_NULL_INPUT
+bool RENDER_LineSkipAllowed(void);
+#endif
 
 typedef struct {
 	struct { 
@@ -79,6 +83,9 @@ extern Render_t render;
 extern ScalerLineHandler_t RENDER_DrawLine;
 void RENDER_SetSize(Bitu width,Bitu height,Bitu bpp,float fps,double ratio,bool dblw,bool dblh);
 bool RENDER_StartUpdate(void);
+#if defined(__WIIU__)
+bool RENDER_LineSkipAllowed(void);
+#endif
 void RENDER_EndUpdate(bool abort);
 void RENDER_SetPal(Bit8u entry,Bit8u red,Bit8u green,Bit8u blue);
 

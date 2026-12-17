@@ -23,6 +23,10 @@
 #include "keepalloc.h"
 #include "mem.h"
 #include "dos_inc.h"
+#include "pci_bus.h"
+#if defined(PCI_FUNCTIONALITY_ENABLED)
+#include "voodoo.h"
+#endif
 #include "regs.h"
 #include "callback.h"
 #include "debug.h"
@@ -112,7 +116,12 @@ void DOS_Terminate(Bit16u pspseg,bool tsr,Bit8u exitcode) {
 	DOS_PSP curpsp(pspseg);
 	if (pspseg==curpsp.GetParent()) return;
 	/* Free Files owned by process */
-	if (!tsr) curpsp.CloseFiles();
+	if (!tsr) {
+		curpsp.CloseFiles();
+#if defined(PCI_FUNCTIONALITY_ENABLED)
+		Voodoo_ReleaseDisplayForProgramExit();
+#endif
+	}
 	
 	/* Get the termination address */
 	RealPt old22 = curpsp.GetInt22();

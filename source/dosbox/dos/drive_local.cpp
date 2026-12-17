@@ -29,9 +29,22 @@
 #include "support.h"
 #include "cross.h"
 #include "inout.h"
+#include "governor.h"
+#include "fio_worker.h"
+#if defined(__WIIU__)
+#include "timer.h"
+#include "wb_cache.h"
+
+void DOS_WbCacheCloseAll(void) { wb_closeall(); }
+void DOS_WbCacheTick(void) {
+	if (FIOW_Busy()) return;
+	wb_idle_close(GetTicks());
+}
+#endif
 
 
 bool localDrive::FileCreate(DOS_File * * file,char * name,Bit16u /*attributes*/) {
+	GOV_IO_SCOPE();
 //TODO Maybe care for attributes but not likely
 	char newname[CROSS_LEN];
 	strcpy(newname,basedir);
@@ -40,6 +53,9 @@ bool localDrive::FileCreate(DOS_File * * file,char * name,Bit16u /*attributes*/)
 	char* temp_name = dirCache.GetExpandName(newname); //Can only be used in till a new drive_cache action is preformed */
 	/* Test if file exists (so we need to truncate it). don't add to dirCache then */
 	bool existing_file = false;
+#if defined(__WIIU__)
+	wb_drop(temp_name);
+#endif
 	
 	FILE * test = fopen_wrap(temp_name,"rb+");
 	if(test) {
@@ -56,13 +72,21 @@ bool localDrive::FileCreate(DOS_File * * file,char * name,Bit16u /*attributes*/)
    
 	if(!existing_file) dirCache.AddEntry(newname, true);
 	/* Make the 16 bit device information */
-	*file=new localFile(name,hand);
+	localFile * lf=new localFile(name,hand);
+	lf->on_sdcard=on_sdcard;
+#if defined(__WIIU__)
+	strncpy(lf->wb_hostpath,temp_name,sizeof(lf->wb_hostpath)-1);
+	lf->wb_hostpath[sizeof(lf->wb_hostpath)-1]=0;
+	lf->wb_writable=true;
+#endif
+	*file=lf;
 	(*file)->flags=OPEN_READWRITE;
 
 	return true;
 }
 
 bool localDrive::FileOpen(DOS_File * * file,char * name,Bit32u flags) {
+	GOV_IO_SCOPE();
 	const char* type;
 	switch (flags&0xf) {
 	case OPEN_READ:        type = "rb" ; break;
@@ -95,7 +119,20 @@ bool localDrive::FileOpen(DOS_File * * file,char * name,Bit32u flags) {
 		}
 	}
 
+#if defined(__WIIU__)
+	const bool need_wr = (strcmp(type,"rb") != 0);
+	bool hand_wr = need_wr;
+	FILE * hand = wb_take(newname,need_wr,&hand_wr);
+	if (hand && !need_wr && hand_wr) {
+		fclose(hand);
+		hand = 0;
+		hand_wr = false;
+	}
+	if (!hand && need_wr) wb_drop(newname);
+	if (!hand) hand = fopen_wrap(newname,type);
+#else
 	FILE * hand = fopen_wrap(newname,type);
+#endif
 //	Bit32u err=errno;
 	if (!hand) { 
 		if((flags&0xf) != OPEN_READ) {
@@ -108,7 +145,14 @@ bool localDrive::FileOpen(DOS_File * * file,char * name,Bit32u flags) {
 		return false;
 	}
 
-	*file=new localFile(name,hand);
+	localFile * lf=new localFile(name,hand);
+	lf->on_sdcard=on_sdcard;
+#if defined(__WIIU__)
+	strncpy(lf->wb_hostpath,newname,sizeof(lf->wb_hostpath)-1);
+	lf->wb_hostpath[sizeof(lf->wb_hostpath)-1]=0;
+	lf->wb_writable=hand_wr;
+#endif
+	*file=lf;
 	(*file)->flags=flags;  //for the inheritance flag and maybe check for others.
 //	(*file)->SetFileName(newname);
 	return true;
@@ -121,6 +165,9 @@ FILE * localDrive::GetSystemFilePtr(char const * const name, char const * const 
 	strcat(newname,name);
 	CROSS_FILENAME(newname);
 	dirCache.ExpandName(newname);
+#if defined(__WIIU__)
+	wb_drop(newname);
+#endif
 
 	return fopen_wrap(newname,type);
 }
@@ -140,6 +187,9 @@ bool localDrive::FileUnlink(char * name) {
 	strcat(newname,name);
 	CROSS_FILENAME(newname);
 	char *fullname = dirCache.GetExpandName(newname);
+#if defined(__WIIU__)
+	wb_drop(fullname);
+#endif
 	if (unlink(fullname)) {
 		//Unlink failed for some reason try finding it.
 		struct stat buffer;
@@ -164,6 +214,9 @@ bool localDrive::FileUnlink(char * name) {
 			}
 		}
 		if(!found_file) return false;
+#if defined(__WIIU__)
+		wb_drop(fullname);
+#endif
 		if (!unlink(fullname)) {
 			dirCache.DeleteEntry(newname);
 			return true;
@@ -188,6 +241,9 @@ bool localDrive::FindFirst(char * _dir,DOS_DTA & dta,bool fcb_findfirst) {
 	char end[2]={CROSS_FILESPLIT,0};
 	if (tempDir[strlen(tempDir)-1]!=CROSS_FILESPLIT) strcat(tempDir,end);
 	
+#if defined(__WIIU__)
+	wb_closeall();
+#endif
 	Bit16u id;
 	if (!dirCache.FindFirst(tempDir,id)) {
 		DOS_SetError(DOSERR_PATH_NOT_FOUND);
@@ -360,6 +416,9 @@ bool localDrive::Rename(char * oldname,char * newname) {
 	strcpy(newnew,basedir);
 	strcat(newnew,newname);
 	CROSS_FILENAME(newnew);
+#if defined(__WIIU__)
+	wb_closeall();
+#endif
 	int temp=rename(newold,dirCache.GetExpandName(newnew));
 	if (temp==0) dirCache.CacheOut(newnew);
 	return (temp==0);
@@ -392,6 +451,9 @@ bool localDrive::FileStat(const char* name, FileStat_Block * const stat_block) {
 	strcat(newname,name);
 	CROSS_FILENAME(newname);
 	dirCache.ExpandName(newname);
+#if defined(__WIIU__)
+	wb_drop(newname);
+#endif
 	struct stat temp_stat;
 	if(stat(newname,&temp_stat)!=0) return false;
 	/* Convert the stat to a FileStat */
@@ -420,6 +482,9 @@ bool localDrive::isRemovable(void) {
 }
 
 Bits localDrive::UnMount(void) { 
+#if defined(__WIIU__)
+	wb_closeall();
+#endif
 	delete this;
 	return 0; 
 }
@@ -432,6 +497,7 @@ localDrive::localDrive(const char * startdir,Bit16u _bytes_sector,Bit8u _sectors
 	allocation.total_clusters=_total_clusters;
 	allocation.free_clusters=_free_clusters;
 	allocation.mediaid=_mediaid;
+	on_sdcard=FIOW_OnSdCard(basedir);
 
 	for (Bitu i=0;i<MAX_OPENDIRS;i++) srchInfo[i].srch_dir=0;
 
@@ -443,8 +509,17 @@ localDrive::~localDrive() {
 }
 
 
+/* Fake harddrive motion. Inspector Gadget with soundblaster compatible */
+/* Same for Igor */
+/* hardrive motion => unmask irq 2. Only do it when it's masked as unmasking is realitively heavy to emulate */
+static void local_hd_motion(void) {
+	Bit8u mask = IO_Read(0x21);
+	if(mask & 0x4 ) IO_Write(0x21,mask&0xfb);
+}
+
 //TODO Maybe use fflush, but that seemed to fuck up in visual c
 bool localFile::Read(Bit8u * data,Bit16u * size) {
+	GOV_IO_SCOPE();
 	if ((this->flags & 0xf) == OPEN_WRITE) {	// check if file opened in write-only mode
 		DOS_SetError(DOSERR_ACCESS_DENIED);
 		return false;
@@ -452,15 +527,12 @@ bool localFile::Read(Bit8u * data,Bit16u * size) {
 	if (last_action==WRITE) fseek(fhandle,ftell(fhandle),SEEK_SET);
 	last_action=READ;
 	*size=(Bit16u)fread(data,1,*size,fhandle);
-	/* Fake harddrive motion. Inspector Gadget with soundblaster compatible */
-	/* Same for Igor */
-	/* hardrive motion => unmask irq 2. Only do it when it's masked as unmasking is realitively heavy to emulate */
-	Bit8u mask = IO_Read(0x21);
-	if(mask & 0x4 ) IO_Write(0x21,mask&0xfb);
+	FIOW_AfterJob(local_hd_motion);
 	return true;
 }
 
 bool localFile::Write(Bit8u * data,Bit16u * size) {
+	GOV_IO_SCOPE();
 	Bit32u lastflags = this->flags & 0xf;
 	if (lastflags == OPEN_READ || lastflags == OPEN_READ_NO_MOD) {	// check if file opened in read-only mode
 		DOS_SetError(DOSERR_ACCESS_DENIED);
@@ -479,6 +551,7 @@ bool localFile::Write(Bit8u * data,Bit16u * size) {
 }
 
 bool localFile::Seek(Bit32u * pos,Bit32u type) {
+	GOV_IO_SCOPE();
 	int seektype;
 	switch (type) {
 	case DOS_SEEK_SET:seektype=SEEK_SET;break;
@@ -506,9 +579,14 @@ bool localFile::Seek(Bit32u * pos,Bit32u type) {
 }
 
 bool localFile::Close() {
+	GOV_IO_SCOPE();
 	// only close if one reference left
 	if (refCtr==1) {
+#if defined(__WIIU__)
+		if(fhandle && !(wb_hostpath[0] && wb_put(wb_hostpath,fhandle,wb_writable))) fclose(fhandle);
+#else
 		if(fhandle) fclose(fhandle);
+#endif
 		fhandle = 0;
 		open = false;
 	};
@@ -522,7 +600,12 @@ Bit16u localFile::GetInformation(void) {
 
 localFile::localFile(const char* _name, FILE * handle) {
 	fhandle=handle;
+#if defined(__WIIU__)
+	wb_hostpath[0]=0;
+	wb_writable=false;
+#endif
 	open=true;
+	on_sdcard=false;
 	UpdateDateTimeFromHost();
 
 	attr=DOS_ATTR_ARCHIVE;

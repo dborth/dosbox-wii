@@ -236,5 +236,7 @@ static INLINE RealPt RealGetVec(Bit8u vec) {
 	return mem_readd(vec<<2);
 }	
 
+bool   MEM_LinReadableNoFault(PhysPt lin,bool user);
+
 #endif
 

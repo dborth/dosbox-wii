@@ -85,9 +85,11 @@ union GenReg32 {
 
 #endif
 
+#define A206B_CAP_SLOTS 64
 struct CPU_Regs {
 	GenReg32 regs[8],ip;
 	Bitu flags;
+	Bit32u a206_cap[A206B_CAP_SLOTS][2];
 };
 
 extern Segments Segs;

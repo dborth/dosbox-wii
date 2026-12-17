@@ -6,10 +6,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <vector>
 
 #include <coreinit/memdefaultheap.h>
 #include <gx2/mem.h>
 #include <gx2/surface.h>
+#include <gx2/utils.h>
+#include <coreinit/cache.h>
+#include <dmae/mem.h>
+#include <dmae/sync.h>
 #include <whb/gfx.h>
 
 #include "WutEmulatorVideo.h"
@@ -78,6 +83,7 @@ void WutEmulatorVideo::init(VideoDriver* driver)
  ***************************************************************************/
 void WutEmulatorVideo::resetVideo()
 {
+	drawnFrameShown = false;
 	placementDirty = true;
 }
 
@@ -241,9 +247,10 @@ void WutEmulatorVideo::rebuildTexture(int width, int height)
 		return;
 
 	texture = new GX2Texture();
-	GX2InitTexture(texture, width, height, 1, 0, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8, GX2_SURFACE_DIM_TEXTURE_2D, GX2_TILE_MODE_LINEAR_ALIGNED);
+	GX2InitTexture(texture, width, height, 1, 0, GX2_SURFACE_FORMAT_UNORM_R5_G6_B5, GX2_SURFACE_DIM_TEXTURE_2D, GX2_TILE_MODE_LINEAR_ALIGNED);
 
 	GX2CalcSurfaceSizeAndAlignment(&texture->surface);
+	texture->compMap = GX2_COMP_MAP(GX2_SQ_SEL_B, GX2_SQ_SEL_G, GX2_SQ_SEL_R, GX2_SQ_SEL_1);
 	GX2InitTextureRegs(texture);
 
 	texture->surface.image = MEMAllocFromDefaultHeapEx(texture->surface.imageSize, texture->surface.alignment);
@@ -257,35 +264,89 @@ void WutEmulatorVideo::rebuildTexture(int width, int height)
 /****************************************************************************
  * uploadFrame
  *
- * Converts the RGB565 frame (R in the top 5 bits of each host-endian
- * uint16_t) into the RGBA8 texture, a row at a time. `pitch` is bytes
- * between source rows.
+ * Copies the RGB565 frame (R in the top 5 bits of each host-endian
+ * uint16_t) into the RGB565 texture, a row at a time, byte-swapping each
+ * texel for the GPU. `pitch` is bytes between source rows.
  ***************************************************************************/
-void WutEmulatorVideo::uploadFrame(const uint16_t* pixels, int width, int height, int pitch)
+void WutEmulatorVideo::uploadFrame(const uint16_t* pixels, int width, int height, int pitch, const uint8_t* changedLines)
 {
 	if (!texture || !texture->surface.image)
 		return;
 
 	uint8_t* dst = static_cast<uint8_t*>(texture->surface.image);
-	const uint32_t dstStride = texture->surface.pitch * 4; // bytes/row, RGBA8
+	const uint32_t dstStride = texture->surface.pitch * 2; // bytes/row, RGB565
+
+	int first = height, last = 0;
+
+	static const uint32_t DMA_MIN_BYTES = 5120;
+	const uint32_t rowBytes = (uint32_t)width * 2;
+	DMAETimeStamp lastCopy = 0;
+	static std::vector<uint8_t> dmaRow;
+	dmaRow.assign(height, 0);
+	for (int y = 0; y < height;)
+	{
+		if (changedLines && !changedLines[y]) { dmaRow[y++] = 0; continue; }
+		int end = y + 1;
+		while (end < height && (!changedLines || changedLines[end]))
+			end++;
+		const bool dma = (uint32_t)(end - y) * rowBytes >= DMA_MIN_BYTES;
+		for (int r = y; r < end; r++)
+			dmaRow[r] = dma;
+		if (dma)
+		{
+			if ((uint32_t)pitch == dstStride)
+			{
+				const uint8_t* src = reinterpret_cast<const uint8_t*>(pixels) + (size_t)y * pitch;
+				const uint32_t bytes = (uint32_t)(end - y) * dstStride;
+				DCFlushRange((void*)src, bytes);
+				lastCopy = DMAECopyMem(dst + (size_t)y * dstStride, src, bytes / 4, DMAE_SWAP_16);
+			}
+			else
+			{
+				for (int r = y; r < end; r++)
+				{
+					const uint8_t* src = reinterpret_cast<const uint8_t*>(pixels) + (size_t)r * pitch;
+					DCFlushRange((void*)src, (rowBytes + 3) & ~3u);
+					lastCopy = DMAECopyMem(dst + (size_t)r * dstStride, src, (rowBytes + 3) / 4, DMAE_SWAP_16);
+				}
+			}
+		}
+		y = end;
+	}
 
 	for (int y = 0; y < height; y++)
 	{
-		const uint16_t* srcRow = reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(pixels) + (size_t)y * pitch);
-		uint8_t* out = dst + (size_t)y * dstStride;
-
-		for (int x = 0; x < width; x++, out += 4)
+		if (changedLines && !changedLines[y])
+			continue;
+		if (dmaRow[y])
 		{
-			const uint16_t px = srcRow[x];
-
-			out[0] = tables.r5[(px >> 11) & 0x1F];
-			out[1] = tables.g6[(px >> 5)  & 0x3F];
-			out[2] = tables.r5[px         & 0x1F];
-			out[3] = 0xFF;
+			if (y < first)
+				first = y;
+			last = y + 1;
+			continue;
 		}
+		if (y < first)
+			first = y;
+		last = y + 1;
+
+		const uint16_t* srcRow = reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(pixels) + (size_t)y * pitch);
+		uint16_t* out = reinterpret_cast<uint16_t*>(dst + (size_t)y * dstStride);
+
+		const uint32_t* src32 = reinterpret_cast<const uint32_t*>(srcRow);
+		uint32_t* out32 = reinterpret_cast<uint32_t*>(out);
+		for (int x = 0; x < width / 2; x++)
+		{
+			const uint32_t v = src32[x];
+			out32[x] = ((v >> 8) & 0x00FF00FFu) | ((v & 0x00FF00FFu) << 8);
+		}
+		if (width & 1)
+			out[width - 1] = __builtin_bswap16(srcRow[width - 1]);
 	}
 
-	GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, texture->surface.image, texture->surface.imageSize);
+	if (lastCopy)
+		while (!DMAEWaitDone(lastCopy)) {}
+	if (last > first)
+		GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, dst + (size_t)first * dstStride, (uint32_t)(last - first) * dstStride);
 }
 
 /****************************************************************************
@@ -433,9 +494,15 @@ bool WutEmulatorVideo::isReadyToPresent() const
  ***************************************************************************/
 void WutEmulatorVideo::presentFrame(const uint16_t* pixels, int width, int height, int pitch)
 {
+	presentChangedFrame(pixels, width, height, pitch, nullptr);
+}
+
+void WutEmulatorVideo::presentChangedFrame(const uint16_t* pixels, int width, int height, int pitch, const uint8_t* changedLines)
+{
 	if (!pixels || width <= 0 || height <= 0)
 		return;
 
+	drawnFrameShown = false;
 	videoDriver->prepareFrame();
 
 	if (!videoDriver->isForeground())
@@ -447,6 +514,7 @@ void WutEmulatorVideo::presentFrame(const uint16_t* pixels, int width, int heigh
 		frameWidth = texture ? width : 0;
 		frameHeight = texture ? height : 0;
 		placementDirty = true;
+		changedLines = nullptr;
 	}
 
 	if (texture)
@@ -454,11 +522,48 @@ void WutEmulatorVideo::presentFrame(const uint16_t* pixels, int width, int heigh
 		if (placementDirty)
 			recalculatePlacement();
 
-		uploadFrame(pixels, width, height, pitch);
+		uploadFrame(pixels, width, height, pitch, changedLines);
 		drawQuad();
 	}
 
 	videoDriver->presentBuffer();
+}
+
+bool WutEmulatorVideo::presentDrawnFrame(int width, int height, WutFrameDrawFn fn, void* userdata)
+{
+	drawnFrameShown = false;
+
+	if (!fn || width <= 0 || height <= 0 || !videoDriver->isForeground() || videoDriver->isPresentPending())
+		return false;
+
+	videoDriver->prepareFrame();
+	destroyTexture();
+
+	frameWidth = width;
+	frameHeight = height;
+	pixelAspectX = 1.0f;
+	pixelAspectY = (width * 3.0f) / (height * 4.0f);
+	recalculatePlacement();
+
+	auto drawTarget = [&](OutputTarget target, GX2ColorBuffer* buffer) {
+		const TargetPlacement& p = placement[static_cast<int>(target)];
+		VideoRect rect;
+		rect.x = p.x;
+		rect.y = p.y;
+		rect.w = p.w;
+		rect.h = p.h;
+		fn(buffer, rect, userdata);
+	};
+
+	drawTarget(OutputTarget::TV, WHBGfxGetTVColourBuffer());
+	if (overlayFn)
+		drawOverlay();
+	else
+		drawTarget(OutputTarget::DRC, WHBGfxGetDRCColourBuffer());
+
+	videoDriver->presentBuffer();
+	drawnFrameShown = true;
+	return true;
 }
 
 /****************************************************************************
@@ -502,14 +607,15 @@ bool WutEmulatorVideo::readFrameRowRGB24(int y, uint8_t* dst)
 	if (!screenshotSnapshot || !dst || y < 0 || y >= snapHeight)
 		return false;
 
-	const uint32_t srcStride = snapPitch * 4; // bytes/row, RGBA8
-	const uint8_t* srcRow = screenshotSnapshot + (size_t)y * srcStride;
+	const uint32_t srcStride = snapPitch * 2; // bytes/row, RGB565
+	const uint16_t* srcRow = reinterpret_cast<const uint16_t*>(screenshotSnapshot + (size_t)y * srcStride);
 
 	for (int x = 0; x < snapWidth; x++)
 	{
-		dst[x * 3 + 0] = srcRow[x * 4 + 0];
-		dst[x * 3 + 1] = srcRow[x * 4 + 1];
-		dst[x * 3 + 2] = srcRow[x * 4 + 2];
+		const uint16_t px = __builtin_bswap16(srcRow[x]);
+		dst[x * 3 + 0] = tables.r5[px >> 11];
+		dst[x * 3 + 1] = tables.g6[(px >> 5) & 0x3F];
+		dst[x * 3 + 2] = tables.r5[px & 0x1F];
 	}
 	return true;
 }

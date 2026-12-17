@@ -130,7 +130,7 @@ Bit16u DOS_Drive_Cache::GetFreeID(CFileInfo* dir) {
 
 void DOS_Drive_Cache::SetBaseDir(const char* baseDir) {
 	Bit16u id;
-	strcpy(basePath,baseDir);
+	if (baseDir != basePath) strcpy(basePath,baseDir);
 	if (OpenDir(baseDir,id)) {
 		char* result = 0;
 		ReadDir(id,result);

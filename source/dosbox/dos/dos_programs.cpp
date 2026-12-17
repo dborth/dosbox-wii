@@ -34,10 +34,12 @@
 #include "dos_inc.h"
 #include "bios.h"
 #include "bios_disk.h" 
+#include "ide.h"
 #include "setup.h"
 #include "control.h"
 #include "inout.h"
 #include "dma.h"
+#include "fio_worker.h"
 #ifdef DOSBOX_WII
 #include "storage.h"
 #endif
@@ -63,6 +65,7 @@ void MSCDEX_SetCDInterface(int intNr, int forceCD);
 static Bitu ZDRIVE_NUM = 25;
 
 const char* UnmountHelper(char umount) {
+	FIOW_WaitIdleHost();
 	int i_drive;
 	if (umount < '0' || umount > 3+'0')
 		i_drive = toupper(umount) - 'A';
@@ -92,8 +95,14 @@ const char* UnmountHelper(char umount) {
 	}
 
 	if (i_drive < MAX_DISK_IMAGES && imageDiskList[i_drive]) {
+#if C_IDE
+		if (i_drive >= 2) IDE_Hard_Disk_Detach(i_drive);
+#endif
 		delete imageDiskList[i_drive];
 		imageDiskList[i_drive] = NULL;
+#if C_FDC
+		if (i_drive < 2) { FDC_UnassignINT13Disk(i_drive); updateFloppyDPT(); }
+#endif
 	}
 
 	return MSG_Get("PROGRAM_MOUNT_UMOUNT_SUCCESS");
@@ -464,7 +473,7 @@ public:
 		}
 		if (Drives[drive-'A']) {
 			WriteOut(MSG_Get("PROGRAM_MOUNT_ALREADY_MOUNTED"),drive,Drives[drive-'A']->GetInfo());
-			if (newdrive) delete newdrive;
+			if (newdrive) newdrive->UnMount();
 			return;
 		}
 		if (!newdrive) E_Exit("DOS:Can't create drive");
@@ -927,6 +936,8 @@ public:
 			real_writed(0,0x01*4,0xf000ff53);
 			real_writed(0,0x03*4,0xf000ff53);
 
+			BIOS_SaveBootState(drive-'A');
+
 			SegSet16(cs, 0);
 			reg_ip = 0x7c00;
 			SegSet16(ds, 0);
@@ -1170,6 +1181,7 @@ void RESCAN::Run(void)
 			drive  = temp_line[0] - 'a';
 		}
 	}
+	FIOW_WaitIdleHost();
 	// Get current drive
 	if (all) {
 		for(Bitu i =0; i<DOS_DRIVES;i++) {
@@ -1303,6 +1315,10 @@ public:
 			if (count < 4) {
 				number[index] = 0; //always goes correct as index is max 20 at this point.
 				sizes[count] = atoi(number);
+			}
+			if (str_size.size() && fstype != "iso" && sizes[0] != 512) {
+				WriteOut("IMGMOUNT: only 512-byte sectors are supported (-size %d,...)\n",(int)sizes[0]);
+				return;
 			}
 		}
 
@@ -1552,9 +1568,34 @@ public:
 			imageDisk * newImage = new imageDisk(newDisk, temp_line.c_str(), imagesize, hdd);
 
 			if (hdd) newImage->Set_Geometry(sizes[2],sizes[3],sizes[1],sizes[0]);
-			if(imageDiskList[drive - '0'] != NULL) delete imageDiskList[drive - '0'];
+			fatDrive *fd = dynamic_cast<fatDrive*>(Drives[drive - '0']);
+			if (imageDiskList[drive - '0'] != NULL && fd && fd->loadedDisk == imageDiskList[drive - '0']) {
+				delete newImage;
+				WriteOut("imgmount: drive %c: uses disk %c (IMGMOUNT -u %c first)\n", 'A' + (drive - '0'), drive, 'A' + (drive - '0'));
+				return;
+			}
+			if(imageDiskList[drive - '0'] != NULL) {
+#if C_IDE
+				if ((drive - '0') >= 2) IDE_Hard_Disk_Detach(drive - '0');
+#endif
+				delete imageDiskList[drive - '0'];
+			}
 			imageDiskList[drive - '0'] = newImage;
+#if C_IDE
+			if (hdd && (drive - '0') >= 2) {
+				signed char ide_index = -1;
+				bool ide_slave = false;
+				if ((drive - '0') == 2) { ide_index = 0; ide_slave = false; }
+				else if ((drive - '0') == 3) { ide_index = 0; ide_slave = true; }
+				else IDE_Auto(ide_index, ide_slave);
+				if (ide_index >= 0) IDE_Hard_Disk_Attach(ide_index, ide_slave, drive - '0');
+			}
+#endif
 			updateDPT();
+#if C_FDC
+			imageDiskChange[drive - '0'] = true;
+			if ((drive - '0') < 2) { FDC_AssignINT13Disk(drive - '0'); incrementFDD(); updateFloppyDPT(); }
+#endif
 			WriteOut(MSG_Get("PROGRAM_IMGMOUNT_MOUNT_NUMBER"),drive - '0',temp_line.c_str());
 		}
 

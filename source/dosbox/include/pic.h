@@ -50,6 +50,9 @@ static INLINE double PIC_FullIndex(void) {
 
 void PIC_ActivateIRQ(Bitu irq);
 void PIC_DeActivateIRQ(Bitu irq);
+void PIC_ResetIRQState(void);
+Bit8u PIC_GetIMR(Bitu pic);
+void PIC_SetIMR(Bitu pic,Bit8u val);
 
 void PIC_runIRQs(void);
 bool PIC_RunQueue(void);

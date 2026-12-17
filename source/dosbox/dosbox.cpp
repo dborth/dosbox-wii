@@ -38,10 +38,14 @@
 #include "cross.h"
 #include "programs.h"
 #include "support.h"
+#include "fio_worker.h"
 #include "mapper.h"
+#include "bios_disk.h"
 #include "ints/int10.h"
 #include "render.h"
+#include "governor.h"
 #include "pci_bus.h"
+#include "ide.h"
 
 Config * control;
 MachineType machine;
@@ -75,6 +79,9 @@ void HARDWARE_Init(Section*);
 
 #if defined(PCI_FUNCTIONALITY_ENABLED)
 void PCI_Init(Section*);
+#if defined(PCI_FUNCTIONALITY_ENABLED)
+void VOODOO_Init(Section*);
+#endif
 #endif
 
 
@@ -97,6 +104,7 @@ void SID_Init(Section* sec);
 void PIC_Init(Section*);
 void TIMER_Init(Section*);
 void BIOS_Init(Section*);
+extern bool ISAPNPBIOS;
 void DEBUG_Init(Section*);
 void CMOS_Init(Section*);
 
@@ -136,7 +144,9 @@ static Bitu Normal_Loop(void) {
 	Bits ret;
 	while (1) {
 		if (PIC_RunQueue()) {
+			GOV_CoreEnter();
 			ret = (*cpudecoder)();
+			GOV_CoreLeave();
 			if (GCC_UNLIKELY(ret<0)) return 1;
 			if (ret>0) {
 				if (GCC_UNLIKELY(ret >= CB_MAX)) return 0;
@@ -148,7 +158,11 @@ static Bitu Normal_Loop(void) {
 #endif
 		} else {
 			GFX_Events();
-			if (ticksRemain>0) {
+			if (GOV_MsBoundary()) {
+				ticksLast = GetTicks();
+				ticksRemain = 0;
+				TIMER_AddTick();
+			} else if (ticksRemain>0) {
 				TIMER_AddTick();
 				ticksRemain--;
 			} else {increaseticks();return 0;}
@@ -314,6 +328,7 @@ void DOSBOX_SetNormalLoop() {
 }
 
 void DOSBOX_RunMachine(void){
+	FIOW_NotOnWorker();
 	Bitu ret;
 	do {
 		ret=(*loop)();
@@ -385,6 +400,10 @@ static void DOSBOX_RealInit(Section * sec) {
 	else if (mtype == "svga_paradise") { svgaCard = SVGA_ParadisePVGA1A; }
 	else if (mtype == "vgaonly")      { svgaCard = SVGA_None; }
 	else E_Exit("DOSBOX:Unknown machine type %s",mtype.c_str());
+
+#if C_PNPBIOS
+	ISAPNPBIOS = section->Get_bool("isapnpbios");
+#endif
 }
 
 
@@ -426,6 +445,11 @@ void DOSBOX_Init(void) {
 	Pstring = secprop->Add_path("captures",Property::Changeable::Always,"capture");
 	Pstring->Set_help("Directory where things like wave, midi, screenshot get captured.");
 
+#if C_PNPBIOS
+	Pbool = secprop->Add_bool("isapnpbios",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Emulate the ISA Plug & Play BIOS (needed by Windows 9x).");
+#endif
+
 #if C_DEBUG
 	LOG_StartUp();
 #endif
@@ -435,7 +459,11 @@ void DOSBOX_Init(void) {
 	secprop->AddInitFunction(&MEM_Init);//done
 	secprop->AddInitFunction(&HARDWARE_Init);//done
 	Pint = secprop->Add_int("memsize", Property::Changeable::WhenIdle,16);
+#ifdef HW_RVL
 	Pint->SetMinMax(1,63);
+#else
+	Pint->SetMinMax(1,131);
+#endif
 	Pint->Set_help(
 		"Amount of memory DOSBox has in megabytes.\n"
 		"This value is best left at its default to avoid problems with some games,\n"
@@ -468,6 +496,11 @@ void DOSBOX_Init(void) {
 	Pstring = secprop->Add_string("cputype",Property::Changeable::Always,"auto");
 	Pstring->Set_values(cputype_values);
 	Pstring->Set_help("CPU Type used in emulation. auto is the fastest choice.");
+
+	const char* pse_values[] = { "auto", "pse", "none", 0};
+	Pstring = secprop->Add_string("enable pse",Property::Changeable::OnlyAtStart,"auto");
+	Pstring->Set_values(pse_values);
+	Pstring->Set_help("Pentium PSE (4MB pages) support: auto = on for cputype=pentium_slow only, pse = force on, none = off. Win9x kernels require this.");
 
 
 	Pmulti_remain = secprop->Add_multiremain("cycles",Property::Changeable::Always," ");
@@ -505,8 +538,79 @@ void DOSBOX_Init(void) {
 	secprop->AddInitFunction(&KEYBOARD_Init);
 
 
+#if C_FDC
+	secprop=control->AddSection_prop("fdc, primary",&FDC_Primary_Init,true);
+	Pbool = secprop->Add_bool("enable",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Enable the primary floppy controller (ports 3F0-3F5/3F7, IRQ6, DMA2).");
+	Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,0);
+	Pint->Set_help("IRQ (default 6).");
+	Pint = secprop->Add_int("dma",Property::Changeable::OnlyAtStart,0);
+	Pint->Set_help("DMA channel (default 2).");
+	Phex = secprop->Add_hex("io",Property::Changeable::OnlyAtStart,0);
+	Phex->Set_help("Base I/O port (default 3F0).");
+	Pbool = secprop->Add_bool("instant mode",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Skip seek and motor delays.");
+#endif
+
+#if defined(PCI_FUNCTIONALITY_ENABLED)
+#if defined(__WIIU__)
+	const char* voodoo_types[] = { "false", "software", "opengl", 0 };
+#else
+	const char* voodoo_types[] = { "false", "software", 0 };
+#endif
+	secprop=control->AddSection_prop("voodoo",&VOODOO_Init,false);
+	Pstring = secprop->Add_string("voodoo_card",Property::Changeable::OnlyAtStart,"false");
+	Pstring->Set_values(voodoo_types);
+#if defined(__WIIU__)
+	Pstring->Set_help("3dfx Voodoo emulation: false, software or opengl (rendered by the GPU).");
+#else
+	Pstring->Set_help("3dfx Voodoo emulation: false or software.");
+#endif
+	Pbool = secprop->Add_bool("voodoo_maxmem",Property::Changeable::OnlyAtStart,true);
+	Pbool->Set_help("Use the maximum Voodoo memory (two texture units).");
+#endif
+
 #if defined(PCI_FUNCTIONALITY_ENABLED)
 	secprop=control->AddSection_prop("pci",&PCI_Init,false); //PCI bus
+#endif
+
+#if C_IDE
+	secprop=control->AddSection_prop("ide, primary",&IDE_Primary_Init,true);
+	Pbool = secprop->Add_bool("enable",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Enable the primary IDE controller (ports 1F0/3F6, IRQ14).");
+	Phex = secprop->Add_hex("io",Property::Changeable::OnlyAtStart,0);
+	Phex->Set_help("Base I/O port (default 1F0).");
+	Phex = secprop->Add_hex("altio",Property::Changeable::OnlyAtStart,0);
+	Phex->Set_help("Alternate I/O port (default 3F6).");
+	Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,0);
+	Pint->Set_help("IRQ (default 14).");
+	Pbool = secprop->Add_bool("enable pio32",Property::Changeable::OnlyAtStart,true);
+	Pbool->Set_help("Allow 32-bit PIO transfers to the data port.");
+	Pbool = secprop->Add_bool("ignore pio32",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Ignore 32-bit accesses to the data port.");
+	Pbool = secprop->Add_bool("int13fakeio",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Replay the IDE register accesses a real BIOS would make on INT 13h disk I/O (for 32-bit disk drivers that probe the controller).");
+	Pbool = secprop->Add_bool("int13fakev86io",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("In virtual 8086 mode, replay them through real in/out instructions so an OS port trap sees them.");
+
+	secprop=control->AddSection_prop("ide, secondary",&IDE_Secondary_Init,true);
+	Pbool = secprop->Add_bool("enable",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Enable the secondary IDE controller (ports 170/376, IRQ15).");
+	Phex = secprop->Add_hex("io",Property::Changeable::OnlyAtStart,0);
+	Phex->Set_help("Base I/O port (default 170).");
+	Phex = secprop->Add_hex("altio",Property::Changeable::OnlyAtStart,0);
+	Phex->Set_help("Alternate I/O port (default 376).");
+	Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,0);
+	Pint->Set_help("IRQ (default 15).");
+	Pbool = secprop->Add_bool("enable pio32",Property::Changeable::OnlyAtStart,true);
+	Pbool->Set_help("Allow 32-bit PIO transfers to the data port.");
+	Pbool = secprop->Add_bool("ignore pio32",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Ignore 32-bit accesses to the data port.");
+	Pbool = secprop->Add_bool("int13fakeio",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("Replay the IDE register accesses a real BIOS would make on INT 13h disk I/O (for 32-bit disk drivers that probe the controller).");
+	Pbool = secprop->Add_bool("int13fakev86io",Property::Changeable::OnlyAtStart,false);
+	Pbool->Set_help("In virtual 8086 mode, replay them through real in/out instructions so an OS port trap sees them.");
+
 #endif
 
 

@@ -24,6 +24,12 @@
 #include "callback.h"
 #include "mem.h"
 #include "cpu.h"
+#if defined(__WIIU__)
+#include "pic.h"
+#include "paging.h"
+#include "governor.h"
+#include "fio_worker.h"
+#endif
 
 /* CallBack are located at 0xF000:0x1000  (see CB_SEG and CB_SOFFSET in callback.h)
    And they are 16 bytes each and you can define them to behave in certain ways like a
@@ -34,6 +40,10 @@ CallBack_Handler CallBack_Handlers[CB_MAX];
 char* CallBack_Description[CB_MAX];
 
 static Bitu call_stop,call_idle,call_default;
+#if defined(__WIIU__)
+static Bitu call_idletick,idletick_start;
+static PhysPt idletick_key;
+#endif
 Bitu call_priv_io;
 
 static Bitu illegal_handler(void) {
@@ -84,6 +94,45 @@ void CALLBACK_Idle(void) {
 		CPU_Cycles=0;
 }
 
+#if defined(__WIIU__)
+static PhysPt idletick_stack_key(void) {
+	const PhysPt lin=SegPhys(ss)+(cpu.stack.big ? reg_esp : reg_sp);
+	Bitu page=lin>>12;
+	if (!PAGING_MakePhysPage(page)) return ~(PhysPt)0;
+	return (PhysPt)((page<<12)|(lin&0xfff));
+}
+
+static Bitu idletick_handler(void) {
+	if (PIC_Ticks!=idletick_start && idletick_stack_key()==idletick_key) return CBRET_STOP;
+	if (FIOW_BiosWaitActive()) GOV_HALT();
+	CPU_IODelayRemoved += CPU_Cycles;
+	CPU_Cycles=0;
+	return CBRET_NONE;
+}
+
+/* Runs the machine up to the next PIC tick, the rest of the current tick counted as idle */
+void CALLBACK_IdleTick(void) {
+	PhysPt key=idletick_stack_key();
+	if (key==~(PhysPt)0) return;
+	Bitu oldIF=GETFLAG(IF);
+	SETFLAGBIT(IF,true);
+	Bit16u oldcs=SegValue(cs);
+	Bit32u oldeip=reg_eip;
+	SegSet16(cs,CB_SEG);
+	reg_eip=CB_SOFFSET+call_idletick*CB_SIZE;
+	Bitu oldstart=idletick_start;
+	PhysPt oldkey=idletick_key;
+	idletick_start=PIC_Ticks;
+	idletick_key=key;
+	DOSBOX_RunMachine();
+	idletick_start=oldstart;
+	idletick_key=oldkey;
+	reg_eip=oldeip;
+	SegSet16(cs,oldcs);
+	SETFLAGBIT(IF,oldIF);
+}
+#endif
+
 static Bitu default_handler(void) {
 	LOG(LOG_CPU,LOG_ERROR)("Illegal Unhandled Interrupt Called %X",lastint);
 	return CBRET_NONE;
@@ -118,25 +167,38 @@ void CALLBACK_RunRealInt(Bit8u intnum) {
 	SegSet16(cs,oldcs);
 }
 
+template <Bit32u FLAG>
+static INLINE void CALLBACK_SET_FLAG(bool val) {
+	Bit32u tempf;
+	const bool pm = cpu.pmode && !(reg_flags & FLAG_VM);
+	if (pm) {
+		if (cpu.stack.big)	tempf = mem_readd(SegPhys(ss)+reg_esp+8);
+		else			tempf = mem_readw(SegPhys(ss)+reg_sp+4);
+	} else {
+		if (cpu.stack.big)	tempf = real_readd(SegValue(ss),reg_esp+8);
+		else			tempf = real_readw(SegValue(ss),reg_sp+4);
+	}
+	if (val) tempf |= FLAG;
+	else tempf &= ~FLAG;
+	if (pm) {
+		if (cpu.stack.big)	mem_writed(SegPhys(ss)+reg_esp+8,tempf);
+		else			mem_writew(SegPhys(ss)+reg_sp+4,(Bit16u)tempf);
+	} else {
+		if (cpu.stack.big)	real_writed(SegValue(ss),reg_esp+8,tempf);
+		else			real_writew(SegValue(ss),reg_sp+4,(Bit16u)tempf);
+	}
+}
+
 void CALLBACK_SZF(bool val) {
-	Bit16u tempf = mem_readw(SegPhys(ss)+reg_sp+4);
-	if (val) tempf |= FLAG_ZF;
-	else tempf &= ~FLAG_ZF;
-	mem_writew(SegPhys(ss)+reg_sp+4,tempf);
+	CALLBACK_SET_FLAG<FLAG_ZF>(val);
 }
 
 void CALLBACK_SCF(bool val) {
-	Bit16u tempf = mem_readw(SegPhys(ss)+reg_sp+4);
-	if (val) tempf |= FLAG_CF;
-	else tempf &= ~FLAG_CF;
-	mem_writew(SegPhys(ss)+reg_sp+4,tempf);
+	CALLBACK_SET_FLAG<FLAG_CF>(val);
 }
 
 void CALLBACK_SIF(bool val) {
-	Bit16u tempf = mem_readw(SegPhys(ss)+reg_sp+4);
-	if (val) tempf |= FLAG_IF;
-	else tempf &= ~FLAG_IF;
-	mem_writew(SegPhys(ss)+reg_sp+4,tempf);
+	CALLBACK_SET_FLAG<FLAG_IF>(val);
 }
 
 void CALLBACK_SetDescription(Bitu nr, const char* descr) {
@@ -248,6 +310,23 @@ Bitu CALLBACK_SetupExtra(Bitu callback, Bitu type, PhysPt physAddress, bool use_
 		phys_writeb(physAddress+0x05,(Bit8u)0x58);		// pop ax
 		phys_writeb(physAddress+0x06,(Bit8u)0xcf);		//An IRET Instruction
 		return (use_cb?0x0b:0x07);
+	case CB_IRET_EOI_PIC2:
+		if (use_cb) {
+			phys_writeb(physAddress+0x00,(Bit8u)0xFE);	//GRP 4
+			phys_writeb(physAddress+0x01,(Bit8u)0x38);	//Extra Callback instruction
+			phys_writew(physAddress+0x02,(Bit16u)callback);		//The immediate word
+			physAddress+=4;
+		}
+		phys_writeb(physAddress+0x00,(Bit8u)0x50);		// push ax
+		phys_writeb(physAddress+0x01,(Bit8u)0xb0);		// mov al, 0x20
+		phys_writeb(physAddress+0x02,(Bit8u)0x20);
+		phys_writeb(physAddress+0x03,(Bit8u)0xe6);		// out 0xa0, al
+		phys_writeb(physAddress+0x04,(Bit8u)0xa0);
+		phys_writeb(physAddress+0x05,(Bit8u)0xe6);		// out 0x20, al
+		phys_writeb(physAddress+0x06,(Bit8u)0x20);
+		phys_writeb(physAddress+0x07,(Bit8u)0x58);		// pop ax
+		phys_writeb(physAddress+0x08,(Bit8u)0xcf);		//An IRET Instruction
+		return (use_cb?0x0d:0x09);
 	case CB_IRQ0:	// timer int8
 		phys_writeb(physAddress+0x00,(Bit8u)0xFB);		//STI
 		if (use_cb) {
@@ -651,6 +730,18 @@ void CALLBACK_Init(Section* /*sec*/) {
 	phys_writeb(CALLBACK_PhysPointer(call_idle)+12,0xFE);
 	phys_writeb(CALLBACK_PhysPointer(call_idle)+13,0x38);
 	phys_writew(CALLBACK_PhysPointer(call_idle)+14,(Bit16u)call_idle);
+
+#if defined(__WIIU__)
+	/* callback; jmp back to it */
+	call_idletick=CALLBACK_Allocate();
+	CallBack_Handlers[call_idletick]=idletick_handler;
+	CALLBACK_SetDescription(call_idletick,"idle tick");
+	phys_writeb(CALLBACK_PhysPointer(call_idletick)+0,0xFE);
+	phys_writeb(CALLBACK_PhysPointer(call_idletick)+1,0x38);
+	phys_writew(CALLBACK_PhysPointer(call_idletick)+2,(Bit16u)call_idletick);
+	phys_writeb(CALLBACK_PhysPointer(call_idletick)+4,0xEB);
+	phys_writeb(CALLBACK_PhysPointer(call_idletick)+5,0xFA);
+#endif
 
 	/* Default handlers for unhandled interrupts that have to be non-null */
 	call_default=CALLBACK_Allocate();

@@ -29,6 +29,7 @@
 #include "timer.h"
 #include "setup.h"
 #include "support.h"
+#include "fio_worker.h"
 
 DOS_Block dos;
 extern const char * RunningProgram;
@@ -39,6 +40,12 @@ DOS_InfoBlock dos_infoblock;
 Bit8u dos_copybuf[DOS_COPYBUFSIZE];
 
 void DOS_SetError(Bit16u code) {
+#if defined(__WIIU__)
+	if (FIOW_OnWorker()) {
+		FIOW_SetJobError(code);
+		return;
+	}
+#endif
 	dos.errorcode=code;
 }
 
@@ -107,6 +114,12 @@ static inline void overhead() {
 
 #define DOSNAMEBUF 256
 static Bitu DOS_21Handler(void) {
+#if defined(__WIIU__)
+	struct Int21Depth {
+		Int21Depth() { FIOW_Int21Enter(); }
+		~Int21Depth() { FIOW_Int21Leave(); }
+	} int21depth;
+#endif
 	if (((reg_ah != 0x50) && (reg_ah != 0x51) && (reg_ah != 0x62) && (reg_ah != 0x64)) && (reg_ah<0x6c)) {
 		DOS_PSP psp(dos.psp());
 		psp.SetStack(RealMake(SegValue(ss),reg_sp-18));
@@ -627,9 +640,10 @@ static Bitu DOS_21Handler(void) {
 	case 0x3f:		/* READ Read from file or device */
 		{ 
 			Bit16u toread=reg_cx;
+			Bit8u * copybuf=FIOW_CopyBuf();
 			dos.echo=true;
-			if (DOS_ReadFile(reg_bx,dos_copybuf,&toread)) {
-				MEM_BlockWrite(SegPhys(ds)+reg_dx,dos_copybuf,toread);
+			if (DOS_ReadFile(reg_bx,copybuf,&toread)) {
+				MEM_BlockWrite(SegPhys(ds)+reg_dx,copybuf,toread);
 				reg_ax=toread;
 				CALLBACK_SCF(false);
 			} else {
@@ -643,8 +657,9 @@ static Bitu DOS_21Handler(void) {
 	case 0x40:					/* WRITE Write to file or device */
 		{
 			Bit16u towrite=reg_cx;
-			MEM_BlockRead(SegPhys(ds)+reg_dx,dos_copybuf,towrite);
-			if (DOS_WriteFile(reg_bx,dos_copybuf,&towrite)) {
+			Bit8u * copybuf=FIOW_CopyBuf();
+			MEM_BlockRead(SegPhys(ds)+reg_dx,copybuf,towrite);
+			if (DOS_WriteFile(reg_bx,copybuf,&towrite)) {
 				reg_ax=towrite;
 	   			CALLBACK_SCF(false);
 			} else {
@@ -1245,8 +1260,15 @@ public:
 		dos.version.minor=0;
 		dos.direct_output=false;
 		dos.internal_output=false;
+#if defined(__WIIU__)
+		TIMER_AddTickHandler(&DOS_WbCacheTick);
+#endif
 	}
 	~DOS(){
+#if defined(__WIIU__)
+		TIMER_DelTickHandler(&DOS_WbCacheTick);
+		DOS_WbCacheCloseAll();
+#endif
 		for (Bit16u i=0;i<DOS_DRIVES;i++) delete Drives[i];
 	}
 };
@@ -1254,6 +1276,9 @@ public:
 static DOS* test;
 
 void DOS_ShutDown(Section* /*sec*/) {
+#if defined(__WIIU__)
+	FIOW_Shutdown();
+#endif
 	/* before the drives go: closing a file may still want its drive */
 	DOS_ShutdownFiles();
 	delete test;
@@ -1265,6 +1290,9 @@ void DOS_ShutDown(Section* /*sec*/) {
 
 void DOS_Init(Section* sec) {
 	test = new DOS(sec);
+#if defined(__WIIU__)
+	FIOW_Init();
+#endif
 	/* shutdown function */
 	sec->AddDestroyFunction(&DOS_ShutDown,false);
 }

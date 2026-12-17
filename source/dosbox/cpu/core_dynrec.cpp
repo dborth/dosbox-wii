@@ -51,14 +51,33 @@
 #include "inout.h"
 #include "lazyflags.h"
 #include "pic.h"
+#include "governor.h"
 #include "drivers/Codegen.h"
 #include "drivers/BulkMemory.h"
+#include "vga.h"
 
+#if defined(__WIIU__)
+#define CACHE_MAXSIZE	(4096*3)
+#else
 #define CACHE_MAXSIZE	(4096*2)
-#define CACHE_TOTAL_MAX	(1024*1024*8)
-#define CACHE_TOTAL_MIN	(1024*1024*1)
-#define CACHE_PAGES		(512)
+#endif
+
+#if defined(__WIIU__)
+#define CACHE_TOTAL		(1024*1024*15)
 #define CACHE_BLOCKS	(128*1024)
+#else
+#define CACHE_TOTAL		(1024*1024*8)
+#define CACHE_BLOCKS	(32*1024)
+#endif
+#if defined(__WIIU__)
+#define CACHE_PAGES		(4096)
+#else
+#define CACHE_PAGES		(512)
+#endif
+#define CACHE_BLOCKS_RESERVE	1024
+typedef char cache_blocks_gt_2x_reserve[(CACHE_BLOCKS > 2*CACHE_BLOCKS_RESERVE) ? 1 : -1];
+#define CACHE_TOTAL_MAX	CACHE_TOTAL
+#define CACHE_TOTAL_MIN	(1024*1024*1)
 #define CACHE_ALIGN		(16)
 #define DYN_HASH_SHIFT	(4)
 #define DYN_PAGE_HASH	(4096>>DYN_HASH_SHIFT)
@@ -133,11 +152,12 @@ static struct {
 	BlockReturn (*runcode)(Bit8u*);		// points to code that can start a block
 	Bitu callback;				// the occurred callback
 	Bitu readdata;				// spare space used when reading from memory
-	Bit32u protected_regs[8];	// space to save/restore register values
+	Bit32u protected_regs[32];	// space to save/restore register values
 } core_dynrec;
 
 
 #include "core_dynrec/cache.h"
+#include "core_dynrec_nested.h"
 
 #define X86			0x01
 #define X86_64		0x02
@@ -158,15 +178,42 @@ static struct {
 
 #include "core_dynrec/decoder.h"
 
+static inline bool cache_lin_mismatch(CacheBlockDynRec *block, Bitu lin) {
+	if (!block || block->entry_lin == (Bit32u)lin) return false;
+	block->Clear();
+	return true;
+}
+
+void CPU_Core_Dynrec_NestedSave(DynrecNestedKeep &k) {
+	k.running = (void *)cache.block.running;
+	memcpy(k.protected_regs, core_dynrec.protected_regs, sizeof(k.protected_regs));
+}
+
+void CPU_Core_Dynrec_NestedRestore(const DynrecNestedKeep &k) {
+	cache.block.running = (CacheBlockDynRec *)k.running;
+	memcpy(core_dynrec.protected_regs, k.protected_regs, sizeof(k.protected_regs));
+}
+
+typedef char dynrec_nested_keep_size_check[(sizeof(((DynrecNestedKeep*)0)->protected_regs) == sizeof(core_dynrec.protected_regs)) ? 1 : -1];
+
 CacheBlockDynRec * LinkBlocks(BlockReturn ret) {
 	CacheBlockDynRec * block=NULL;
+	{
+		CacheBlockDynRec * exblk = cache.block.running;
+		Bitu li = (ret==BR_Link2);
+		Bit32u eip = exblk->link[li].lin - (Bit32u)SegPhys(cs);
+		if (exblk->link[li].m16) eip = (reg_eip & 0xffff0000u) | (eip & 0xffffu);
+		reg_eip = eip;
+	}
 	// the last instruction was a control flow modifying instruction
 	Bitu temp_ip=SegPhys(cs)+reg_eip;
 	CodePageHandlerDynRec * temp_handler=(CodePageHandlerDynRec *)get_tlb_readhandler(temp_ip);
 	if (temp_handler->flags & (cpu.code.big ? PFLAG_HASCODE32:PFLAG_HASCODE16)) {
 		// see if the target is an already translated block
 		block=temp_handler->FindCacheBlock(temp_ip & 4095);
-		if (block) { // found it, link the current block to
+		if (cache_lin_mismatch(block, temp_ip)) block=NULL;
+		// never link from a block that was cleared while it ran (Clear() unlinked it already)
+		if (block && cache.block.running->page.handler) { // found it, link the current block to
 			cache.block.running->LinkTo(ret==BR_Link2,block);
 		}
 	}
@@ -199,6 +246,7 @@ void CPU_Core_Dynrec_ReclaimCache(void) {
 Bits CPU_Core_Dynrec_Run(void) {
 	if (GCC_UNLIKELY(cache_lent)) E_Exit("The dynamic core ran while its code cache was lent out");
 	for (;;) {
+		GOV_CHECK();
 		// Determine the linear address of CS:EIP
 		PhysPt ip_point=SegPhys(cs)+reg_eip;
 		#if C_HEAVY_DEBUG
@@ -214,14 +262,22 @@ Bits CPU_Core_Dynrec_Run(void) {
 		}
 
 		// page doesn't contain code or is special
-		if (GCC_UNLIKELY(!chandler)) return CPU_Core_Normal_Run();
+		if (GCC_UNLIKELY(!chandler)) {
+			Bits nc_ret=CPU_Core_Normal_Run();
+			return nc_ret;
+		}
 
 		// find correct Dynamic Block to run
 		CacheBlockDynRec * block=chandler->FindCacheBlock(ip_point&4095);
+		if (cache_lin_mismatch(block, ip_point)) block=NULL;
 		if (!block) {
 			// no block found, thus translate the instruction stream
 			// unless the instruction is known to be modified
 			if (!chandler->invalidation_map || (chandler->invalidation_map[ip_point&4095]<4)) {
+				if (GCC_UNLIKELY(cache_free_blocks<CACHE_BLOCKS_RESERVE) && !PAGING_PfQueueDepth()) {
+					cache_reset();
+					continue;
+				}
 				// translate up to 32 instructions
 				block=CreateCacheBlock(chandler,ip_point,32);
 			} else {
@@ -239,9 +295,15 @@ Bits CPU_Core_Dynrec_Run(void) {
 		}
 
 run_block:
+		if (GCC_UNLIKELY(cpu.exception.which==SMC_CURRENT_BLOCK)) {
+			cpu.exception.which=0;
+		}
 		cache.block.running=0;
+		if (block->page.handler)
+			drc_jmp_cache_insert((Bit32u)(SegPhys(cs)+reg_eip), block);
 		// now we're ready to run the dynamic code block
 //		BlockReturn ret=((BlockReturn (*)(void))(block->cache.start))();
+		struct DrcJitScope { DrcJitScope(){drc_jit_active++;} ~DrcJitScope(){drc_jit_active--;} } _jit_scope;
 		BlockReturn ret=core_dynrec.runcode(block->cache.start);
 
 		switch (ret) {
@@ -252,7 +314,9 @@ run_block:
 #endif
 #endif
 			if (!GETFLAG(TF)) {
-				if (GETFLAG(IF) && PIC_IRQCheck) return CBRET_NONE;
+				if (GETFLAG(IF) && PIC_IRQCheck) {
+					return CBRET_NONE;
+				}
 				break;
 			}
 			// trapflag is set, switch to the trap-aware decoder
@@ -296,7 +360,10 @@ run_block:
 			// handle this instruction
 			CPU_CycleLeft+=CPU_Cycles;
 			CPU_Cycles=1;
-			return CPU_Core_Normal_Run();
+			{
+				Bits nc_ret=CPU_Core_Normal_Run();
+				return nc_ret;
+			}
 
 #if (C_DEBUG)
 		case BR_OpcodeFull:
@@ -306,12 +373,16 @@ run_block:
 #endif
 
 		case BR_Link1:
+			block=LinkBlocks(ret);
+			if (block) goto run_block;
+			break;
 		case BR_Link2:
 			block=LinkBlocks(ret);
 			if (block) goto run_block;
 			break;
 
 		default:
+			LOG_MSG("[DYNREC] Invalid return code %d. ESP=%08X EIP=%08X", ret, reg_esp, reg_eip);
 			E_Exit("Invalid return code %d", ret);
 		}
 	}
@@ -353,6 +424,10 @@ void CPU_Core_Dynrec_Cache_Close(void) {
 
 void CPU_Core_Dynrec_Cache_Flush(void) {
 	cache_flush();
+}
+
+void CPU_Core_Dynrec_JmpCacheFlush(Bitu src) {
+	drc_jmp_cache_flush_all(src);
 }
 
 #endif

@@ -19,7 +19,9 @@
 #ifndef DOSBOX_PCI_H
 #define DOSBOX_PCI_H
 
-//#define PCI_FUNCTIONALITY_ENABLED 0
+#if !defined(HW_RVL)
+#define PCI_FUNCTIONALITY_ENABLED 1
+#endif
 
 #if defined PCI_FUNCTIONALITY_ENABLED
 
@@ -80,6 +82,11 @@ public:
 bool PCI_IsInitialized();
 
 RealPt PCI_GetPModeInterface(void);
+
+Bits PCI_RegisterDevice(PCI_Device* device, Bits slot=-1);
+
+void PCI_AddSST_Device(Bitu type);
+void PCI_RemoveSST_Device(void);
 
 #endif
 

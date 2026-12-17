@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <malloc.h>
+#include <vector>
 
 #include "dosbox.h"
 #include "video.h"
@@ -51,6 +52,24 @@ static struct {
 	Bitu pitch;				// bytes per row
 } gfx;
 
+static std::vector<uint8_t> changed;
+
+static void MarkAllLines(void) {
+	changed.assign(changed.size(), 1);
+}
+
+static void MarkChangedLines(const Bit16u * runs) {
+	size_t y = 0;
+	for (size_t i = 0; y < changed.size() && i <= changed.size(); i++) {
+		size_t end = y + runs[i];
+		if (end > changed.size())
+			end = changed.size();
+		if (i & 1)
+			memset(&changed[y], 1, end - y);
+		y = end;
+	}
+}
+
 static EmulatorVideoDriver * EmulatorVideo(void) {
 	return platform->getVideo()->getEmulatorVideo();
 }
@@ -76,7 +95,8 @@ static void PresentFrame(bool wait) {
 			return;
 	}
 	gfx.redraw = false;
-	video->presentFrame(gfx.frame, (int)gfx.width, (int)gfx.height, (int)gfx.pitch);
+	video->presentChangedFrame(gfx.frame, (int)gfx.width, (int)gfx.height, (int)gfx.pitch, changed.data());
+	changed.assign(changed.size(), 0);
 }
 
 void GFX_PresentPending(void) {
@@ -165,6 +185,7 @@ void GFX_ShowScreen(const unsigned short * pixels, int width, int height, int pi
 	EmulatorVideoDriver * video = EmulatorVideo();
 	video->setPixelAspect(1.0f, 1.0f);
 	video->presentFrame((const uint16_t *)pixels, width, height, pitch);
+	MarkAllLines();
 }
 
 bool GFX_IsFullscreen(void) {
@@ -200,6 +221,7 @@ static bool AllocateFrame(Bitu width, Bitu height) {
 	gfx.pitch = pitch;
 	gfx.redraw = false;			// the frame it was for is gone
 	memset(gfx.frame, 0, needed);		// black
+	changed.assign(height, 1);
 	return true;
 }
 
@@ -265,8 +287,12 @@ void GFX_EndUpdate(const Bit16u * changedLines) {
 	gfx.updating = false;
 
 	// No line list means the frame was abandoned (frame skip, mode change, halt)
-	if (!changedLines)
+	if (!changedLines) {
+		MarkAllLines();
 		return;
+	}
+
+	MarkChangedLines(changedLines);
 
 	PresentFrame(false);
 }

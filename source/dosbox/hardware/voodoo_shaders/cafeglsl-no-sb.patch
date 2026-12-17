@@ -1,0 +1,17 @@
+Cafe GLSL (https://github.com/Exzap/CafeGLSL), applies to commit 01f8575777f.
+build.sh needs a compiler built with this change: with DBG_NIR_SB on, the r600 sb
+optimizer mis-encodes these shaders (the pixel export is emitted from the wrong
+register, so the green channel is never written, and NUM_GPRS is undercounted).
+
+diff --git a/cafecompiler/cafe_glsl_compiler.cpp b/cafecompiler/cafe_glsl_compiler.cpp
+--- a/cafecompiler/cafe_glsl_compiler.cpp
++++ b/cafecompiler/cafe_glsl_compiler.cpp
+@@ -559,7 +559,7 @@ void CafeGLSLCompiler::_InitScreen()
+ 	winsys.fence_reference = winsysDummy_radeon_fence_reference;
+ 
+ 	r600Screen = (r600_screen *)r600_screen_create(&winsys, &screenConfig);
+-	r600Screen->b.debug_flags = DBG_NIR_SB; // apply extra optimizations
++	r600Screen->b.debug_flags = 0;
+ }
+ 
+ void _InitSTContext(struct st_context *st, struct gl_context* ctx, struct pipe_screen *screen)

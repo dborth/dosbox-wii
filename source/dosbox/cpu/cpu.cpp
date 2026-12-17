@@ -20,6 +20,8 @@
 #include <assert.h>
 #include <sstream>
 #include <stddef.h>
+#include <stack>
+#include "bios_disk.h"
 #include "dosbox.h"
 #include "cpu.h"
 #include "string.h"
@@ -29,8 +31,10 @@
 #include "setup.h"
 #include "programs.h"
 #include "paging.h"
+#include "callback.h"
 #include "lazyflags.h"
 #include "support.h"
+#include "governor.h"
 
 Bitu DEBUG_EnableDebugger(void);
 extern void GFX_SetTitle(Bit32s cycles ,int frameskip,bool paused);
@@ -49,6 +53,9 @@ CPU_Regs cpu_regs;
 CPUBlock cpu;
 Segments Segs;
 
+bool enable_pse = false;
+bool do_pse = false;
+
 Bit32s CPU_Cycles = 0;
 Bit32s CPU_CycleLeft = 3000;
 Bit32s CPU_CycleMax = 3000;
@@ -58,6 +65,7 @@ Bit32s CPU_CycleLimit = -1;
 Bit32s CPU_CycleUp = 0;
 Bit32s CPU_CycleDown = 0;
 Bit64s CPU_IODelayRemoved = 0;
+Bit64s CPU_IODelayBanked = 0;
 CPU_Decoder * cpudecoder;
 bool CPU_CycleAutoAdjust = false;
 bool CPU_SkipCycleAutoAdjust = false;
@@ -197,6 +205,33 @@ bool CPU_STI(void) {
  		SETFLAGBIT(IF,true);
 		return false;
 	}
+}
+
+extern Bitu call_priv_io;
+
+static INLINE Bitu v86fake_io_off(Bitu len,bool is_out) {
+	Bitu idx = (len==4)?2u:(len-1u);
+	return is_out ? (0x8u + idx*2u) : (idx*2u);
+}
+
+Bitu CPU_ForceV86FakeIO_In(Bitu port,Bitu len) {
+	uint32_t old_eax=reg_eax, old_edx=reg_edx;
+	reg_edx=(uint32_t)port;
+	RealPt rp=CALLBACK_RealPointer(call_priv_io);
+	CALLBACK_RunRealFar(RealSeg(rp),(uint16_t)(RealOff(rp)+v86fake_io_off(len,false)));
+	uint32_t ret=reg_eax;
+	if (len==1) ret&=0xFF; else if (len==2) ret&=0xFFFF;
+	reg_eax=old_eax; reg_edx=old_edx;
+	return ret;
+}
+
+void CPU_ForceV86FakeIO_Out(Bitu port,Bitu val,Bitu len) {
+	uint32_t old_eax=reg_eax, old_edx=reg_edx;
+	reg_edx=(uint32_t)port;
+	reg_eax=(uint32_t)val;
+	RealPt rp=CALLBACK_RealPointer(call_priv_io);
+	CALLBACK_RunRealFar(RealSeg(rp),(uint16_t)(RealOff(rp)+v86fake_io_off(len,true)));
+	reg_eax=old_eax; reg_edx=old_edx;
 }
 
 bool CPU_POPF(Bitu use32) {
@@ -477,14 +512,14 @@ bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,Bitu old_eip) {
 	/* Load the new selectors */
 	if (reg_flags & FLAG_VM) {
 		SegSet16(cs,new_cs);
-		cpu.code.big=false;
-		cpu.cpl=3;			//We don't have segment caches so this will do
+		CPU_SetCodeBig(false);
+		CPU_SetCPL(3);			//We don't have segment caches so this will do
 	} else {
 		/* Protected mode task */
 		if (new_ldt!=0) CPU_LLDT(new_ldt);
 		/* Load the new CS*/
 		Descriptor cs_desc;
-		cpu.cpl=new_cs & 3;
+		CPU_SetCPL(new_cs & 3);
 		if (!cpu.gdt.GetDescriptor(new_cs,cs_desc))
 			E_Exit("Task switch with CS beyond limits");
 		if (!cs_desc.saved.seg.p)
@@ -499,7 +534,7 @@ bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,Bitu old_eip) {
 			if (cpu.cpl < cs_desc.DPL()) E_Exit("Task CS RPL < DPL");
 doconforming:
 			Segs.phys[cs]=cs_desc.GetBase();
-			cpu.code.big=cs_desc.Big()>0;
+			CPU_SetCodeBig(cs_desc.Big()>0);
 			Segs.val[cs]=new_cs;
 			break;
 		default:
@@ -540,10 +575,61 @@ doexception:
 	return CPU_PrepareException(EXCEPTION_GP,0);
 }
 
+int CPU_Exception_Level[0x20] = {0};
+int CPU_DF_Delivery_In_Progress = 0;
+std::stack<int> CPU_Exception_In_Progress;
+
+void CPU_Exception_Level_Reset() {
+	for (Bitu i = 0; i < 0x20; i++)
+		CPU_Exception_Level[i] = 0;
+	while (!CPU_Exception_In_Progress.empty())
+		CPU_Exception_In_Progress.pop();
+	CPU_DF_Delivery_In_Progress = 0;
+}
+
+
 void CPU_Exception(Bitu which,Bitu error ) {
-//	LOG_MSG("Exception %d error %x",which,error);
+	if (which < 0x20 && CPU_Exception_Level[which] != 0) {
+		if (which == EXCEPTION_DF) {
+			LOG_MSG("Triple fault — warm reboot");
+			DOSBOX_WarmReboot();
+			return;
+		}
+		which = EXCEPTION_DF;
+		error = 0;
+		if (CPU_Exception_Level[EXCEPTION_DF] != 0) {
+			LOG_MSG("Triple fault — warm reboot");
+			DOSBOX_WarmReboot();
+			return;
+		}
+	}
+	PFThrowDisarm pf_disarm;
+	if (which != 0 ) {
+		CPU_Exception_Level[which]++;
+		CPU_Exception_In_Progress.push((int)which);
+	}
 	cpu.exception.error=error;
-	CPU_Interrupt(which,CPU_INT_EXCEPTION | ((which>=8) ? CPU_INT_HAS_ERROR : 0),reg_eip);
+	cpu.exception.which=0;
+	{
+		struct DFDeliveryScope {
+			DFDeliveryScope(bool en) : on(en) {
+				if (on) CPU_DF_Delivery_In_Progress = 1;
+			}
+			~DFDeliveryScope() {
+				if (on) CPU_DF_Delivery_In_Progress = 0;
+			}
+			bool on;
+		} dfs(which == EXCEPTION_DF);
+		CPU_Interrupt(which,CPU_INT_EXCEPTION | ((which>=8) ? CPU_INT_HAS_ERROR : 0),reg_eip);
+	}
+
+	if (which == EXCEPTION_PF || which == EXCEPTION_GP) {
+		if (CPU_Exception_Level[which] > 0)
+			CPU_Exception_Level[which]--;
+		if (!CPU_Exception_In_Progress.empty() &&
+		    CPU_Exception_In_Progress.top() == (int)which)
+			CPU_Exception_In_Progress.pop();
+	}
 }
 
 Bit8u lastint;
@@ -578,7 +664,7 @@ void CPU_Interrupt(Bitu num,Bitu type,Bitu oldeip) {
 		reg_eip=mem_readw(base+(num << 2));
 		Segs.val[cs]=mem_readw(base+(num << 2)+2);
 		Segs.phys[cs]=Segs.val[cs]<<4;
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		return;
 	} else {
 		/* Protected Mode Interrupt */
@@ -603,7 +689,14 @@ void CPU_Interrupt(Bitu num,Bitu type,Bitu oldeip) {
 			return;
 		}
 
+		Bit16u old_ss;
+		Bit32u old_esp;
+		Bitu old_cpl;
+		old_esp = reg_esp;
+		old_ss = SegValue(ss);
+		old_cpl = cpu.cpl;
 
+		try {
 		switch (gate.Type()) {
 		case DESC_286_INT_GATE:		case DESC_386_INT_GATE:
 		case DESC_286_TRAP_GATE:	case DESC_386_TRAP_GATE:
@@ -681,7 +774,7 @@ void CPU_Interrupt(Bitu num,Bitu type,Bitu oldeip) {
 							reg_sp=n_esp & 0xffff;
 						}
 
-						cpu.cpl=cs_dpl;
+						CPU_SetCPL(cs_dpl);
 						if (gate.Type() & 0x8) {	/* 32-bit Gate */
 							if (reg_flags & FLAG_VM) {
 								CPU_Push32(SegValue(gs));SegSet16(gs,0x0);
@@ -725,12 +818,13 @@ do_interrupt:
 					}
 					break;		
 				default:
-					E_Exit("INT:Gate Selector points to illegal descriptor with type %" sBitfs(x),cs_desc.Type());
+					CPU_Exception(EXCEPTION_GP,(gate_sel & 0xfffc)+((type&CPU_INT_SOFTWARE)?0:1));
+					return;
 				}
 
 				Segs.val[cs]=(gate_sel&0xfffc) | cpu.cpl;
 				Segs.phys[cs]=cs_desc.GetBase();
-				cpu.code.big=cs_desc.Big()>0;
+				CPU_SetCodeBig(cs_desc.Big()>0);
 				reg_eip=gate_off;
 
 				if (!(gate.Type()&1)) {
@@ -755,7 +849,16 @@ do_interrupt:
 			}
 			return;
 		default:
-			E_Exit("Illegal descriptor type %" sBitfs(X) " for int %" sBitfs(X),gate.Type(),num);
+			CPU_Exception(EXCEPTION_GP,num*8+2+((type&CPU_INT_SOFTWARE)?0:1));
+			return;
+		}
+		}
+		catch (const GuestPageFaultException &pf) {
+			(void)pf;
+			CPU_SetSegGeneral(ss,old_ss);
+			reg_esp = old_esp;
+			CPU_SetCPL(old_cpl);
+			throw;
 		}
 	}
 	assert(1);
@@ -764,6 +867,12 @@ do_interrupt:
 
 
 void CPU_IRET(bool use32,Bitu oldeip) {
+	if (!CPU_Exception_In_Progress.empty()) {
+		int which = CPU_Exception_In_Progress.top();
+		CPU_Exception_In_Progress.pop();
+		if (which >= 0 && which < 0x20 && CPU_Exception_Level[which] > 0)
+			CPU_Exception_Level[which]--;
+	}
 	if (!cpu.pmode) {					/* RealMode IRET */
 		if (use32) {
 			reg_eip=CPU_Pop32();
@@ -774,7 +883,7 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 			SegSet16(cs,CPU_Pop16());
 			CPU_SetFlags(CPU_Pop16(),FMASK_ALL & 0xffff);
 		}
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		DestroyConditionFlags();
 		return;
 	} else {	/* Protected mode IRET */
@@ -784,6 +893,8 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 				CPU_Exception(EXCEPTION_GP,0);
 				return;
 			} else {
+				uint32_t orig_esp = reg_esp;
+				try {
 				if (use32) {
 					Bit32u new_eip=mem_readd(SegPhys(ss) + (reg_esp & cpu.stack.mask));
 					Bit32u tempesp=(reg_esp&cpu.stack.notmask)|((reg_esp+4)&cpu.stack.mask);
@@ -809,7 +920,13 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 					/* IOPL can not be modified in v86 mode by IRET */
 					CPU_SetFlags(new_flags,FMASK_NORMAL|FLAG_NT);
 				}
-				cpu.code.big=false;
+				}
+				catch (const GuestPageFaultException &pf) {
+					(void)pf;
+					reg_esp = orig_esp;
+					throw;
+				}
+				CPU_SetCodeBig(false);
 				DestroyConditionFlags();
 				return;
 			}
@@ -838,6 +955,8 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 			tempesp=(tempesp&cpu.stack.notmask)|((tempesp+4)&cpu.stack.mask);
 
 			if ((n_flags & FLAG_VM) && (cpu.cpl==0)) {
+				uint32_t orig_esp = reg_esp;
+				try {
 				// commit point
 				reg_esp=tempesp;
 				reg_eip=n_eip & 0xffff;
@@ -851,7 +970,7 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 
 				CPU_SetFlags(n_flags,FMASK_ALL | FLAG_VM);
 				DestroyConditionFlags();
-				cpu.cpl=3;
+				CPU_SetCPL(3);
 
 				CPU_SetSegGeneral(ss,n_ss);
 				CPU_SetSegGeneral(es,n_es);
@@ -859,9 +978,15 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 				CPU_SetSegGeneral(fs,n_fs);
 				CPU_SetSegGeneral(gs,n_gs);
 				reg_esp=n_esp;
-				cpu.code.big=false;
+				CPU_SetCodeBig(false);
 				SegSet16(cs,n_cs_sel);
 				LOG(LOG_CPU,LOG_NORMAL)("IRET:Back to V86: CS:%X IP %X SS:%X SP %X FLAGS:%X",SegValue(cs),reg_eip,SegValue(ss),reg_esp,reg_flags);	
+				}
+				catch (const GuestPageFaultException &pf) {
+					(void)pf;
+					reg_esp = orig_esp;
+					throw;
+				}
 				return;
 			}
 			if (n_flags & FLAG_VM) E_Exit("IRET from pmode to v86 with CPL!=0");
@@ -902,7 +1027,8 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 				EXCEPTION_GP,n_cs_sel & 0xfffc)
 			break;
 		default:
-			E_Exit("IRET:Illegal descriptor type %" sBitfs(X), n_cs_desc.Type());
+			CPU_Exception(EXCEPTION_GP,n_cs_sel & 0xfffc);
+			return;
 		}
 		CPU_CHECK_COND(!n_cs_desc.saved.seg.p,
 			"IRET with nonpresent code segment",
@@ -914,7 +1040,7 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 			// commit point
 			reg_esp=tempesp;
 			Segs.phys[cs]=n_cs_desc.GetBase();
-			cpu.code.big=n_cs_desc.Big()>0;
+			CPU_SetCodeBig(n_cs_desc.Big()>0);
 			Segs.val[cs]=n_cs_sel;
 			reg_eip=n_eip;
 
@@ -964,7 +1090,7 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 			// commit point
 
 			Segs.phys[cs]=n_cs_desc.GetBase();
-			cpu.code.big=n_cs_desc.Big()>0;
+			CPU_SetCodeBig(n_cs_desc.Big()>0);
 			Segs.val[cs]=n_cs_sel;
 
 			Bitu mask=cpu.cpl ? (FMASK_NORMAL | FLAG_NT) : FMASK_ALL;
@@ -972,7 +1098,7 @@ void CPU_IRET(bool use32,Bitu oldeip) {
 			CPU_SetFlags(n_flags,mask);
 			DestroyConditionFlags();
 
-			cpu.cpl=n_cs_rpl;
+			CPU_SetCPL(n_cs_rpl);
 			reg_eip=n_eip;
 
 			Segs.val[ss]=n_ss;
@@ -1007,7 +1133,7 @@ void CPU_JMP(bool use32,Bitu selector,Bitu offset,Bitu oldeip) {
 			reg_eip=offset;
 		}
 		SegSet16(cs,selector);
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		return;
 	} else {
 		CPU_CHECK_COND((selector & 0xfffc)==0,
@@ -1044,7 +1170,7 @@ CODE_jmp:
 
 			/* Normal jump to another selector:offset */
 			Segs.phys[cs]=desc.GetBase();
-			cpu.code.big=desc.Big()>0;
+			CPU_SetCodeBig(desc.Big()>0);
 			Segs.val[cs]=(selector & 0xfffc) | cpu.cpl;
 			reg_eip=offset;
 			return;
@@ -1059,7 +1185,8 @@ CODE_jmp:
 			CPU_SwitchTask(selector,TSwitch_JMP,oldeip);
 			break;
 		default:
-			E_Exit("JMP Illegal descriptor type %" sBitfs(X),desc.Type());
+			CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
+			return;
 		}
 	}
 	assert(1);
@@ -1077,7 +1204,7 @@ void CPU_CALL(bool use32,Bitu selector,Bitu offset,Bitu oldeip) {
 			CPU_Push32(oldeip);
 			reg_eip=offset;
 		}
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		SegSet16(cs,selector);
 		return;
 	} else {
@@ -1089,7 +1216,10 @@ void CPU_CALL(bool use32,Bitu selector,Bitu offset,Bitu oldeip) {
 		CPU_CHECK_COND(!cpu.gdt.GetDescriptor(selector,call),
 			"CALL:CS beyond limits",
 			EXCEPTION_GP,selector & 0xfffc)
+		uint32_t old_esp = reg_esp;
+		uint32_t old_eip = reg_eip;
 		/* Check for type of far call */
+		try {
 		switch (call.Type()) {
 		case DESC_CODE_N_NC_A:case DESC_CODE_N_NC_NA:
 		case DESC_CODE_R_NC_A:case DESC_CODE_R_NC_NA:
@@ -1124,7 +1254,7 @@ call_code:
 				reg_eip=offset;
 			}
 			Segs.phys[cs]=call.GetBase();
-			cpu.code.big=call.Big()>0;
+			CPU_SetCodeBig(call.Big()>0);
 			Segs.val[cs]=(selector & 0xfffc) | cpu.cpl;
 			return;
 		case DESC_386_CALL_GATE: 
@@ -1221,12 +1351,12 @@ call_code:
 							reg_sp=n_esp & 0xffff;
 						}
 
-						cpu.cpl = n_cs_desc.DPL();
+						CPU_SetCPL(n_cs_desc.DPL());
 						Bit16u oldcs    = SegValue(cs);
 						/* Switch to new CS:EIP */
 						Segs.phys[cs]	= n_cs_desc.GetBase();
 						Segs.val[cs]	= (n_cs_sel & 0xfffc) | cpu.cpl;
-						cpu.code.big	= n_cs_desc.Big()>0;
+						CPU_SetCodeBig(n_cs_desc.Big()>0);
 						reg_eip			= n_eip;
 						if (!use32)	reg_eip&=0xffff;
 
@@ -1266,7 +1396,7 @@ call_code:
 					/* Switch to new CS:EIP */
 					Segs.phys[cs]	= n_cs_desc.GetBase();
 					Segs.val[cs]	= (n_cs_sel & 0xfffc) | cpu.cpl;
-					cpu.code.big	= n_cs_desc.Big()>0;
+					CPU_SetCodeBig(n_cs_desc.Big()>0);
 					reg_eip			= n_eip;
 					if (!use32)	reg_eip&=0xffff;
 					break;
@@ -1295,7 +1425,16 @@ call_code:
 			CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
 			return;
 		default:
-			E_Exit("CALL:Descriptor type %" sBitfs(x) " unsupported",call.Type());
+			LOG_MSG("[CALLGATE] desc type %X sel=%04X -> #GP",call.Type(),(unsigned)selector);
+			CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
+			return;
+		}
+		}
+		catch (const GuestPageFaultException &pf) {
+			(void)pf;
+			reg_esp = old_esp;
+			reg_eip = old_eip;
+			throw;
 		}
 	}
 	assert(1);
@@ -1303,8 +1442,10 @@ call_code:
 
 
 void CPU_RET(bool use32,Bitu bytes,Bitu oldeip) {
+	uint32_t orig_esp = reg_esp;
 	if (!cpu.pmode || (reg_flags & FLAG_VM)) {
 		Bitu new_ip,new_cs;
+		try {
 		if (!use32) {
 			new_ip=CPU_Pop16();
 			new_cs=CPU_Pop16();
@@ -1313,9 +1454,16 @@ void CPU_RET(bool use32,Bitu bytes,Bitu oldeip) {
 			new_cs=CPU_Pop32() & 0xffff;
 		}
 		reg_esp+=bytes;
+		}
+		catch (const GuestPageFaultException &pf) {
+			(void)pf;
+			reg_esp = orig_esp;
+			throw;
+		}
+		Bitu old_cs=SegValue(cs);
 		SegSet16(cs,new_cs);
 		reg_eip=new_ip;
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		return;
 	} else {
 		Bitu offset,selector;
@@ -1353,7 +1501,8 @@ void CPU_RET(bool use32,Bitu bytes,Bitu oldeip) {
 					EXCEPTION_GP,selector & 0xfffc)
 				break;
 			default:
-				E_Exit("RET from illegal descriptor type %" sBitfs(X),desc.Type());
+				CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
+				return;
 			}
 RET_same_level:
 			if (!desc.saved.seg.p) {
@@ -1363,6 +1512,7 @@ RET_same_level:
 			}
 
 			// commit point
+			try {
 			if (!use32) {
 				offset=CPU_Pop16();
 				selector=CPU_Pop16();
@@ -1370,9 +1520,14 @@ RET_same_level:
 				offset=CPU_Pop32();
 				selector=CPU_Pop32() & 0xffff;
 			}
-
+			}
+			catch (const GuestPageFaultException &pf) {
+				(void)pf;
+				reg_esp = orig_esp;
+				throw;
+			}
 			Segs.phys[cs]=desc.GetBase();
-			cpu.code.big=desc.Big()>0;
+			CPU_SetCodeBig(desc.Big()>0);
 			Segs.val[cs]=selector;
 			reg_eip=offset;
 			if (cpu.stack.big) {
@@ -1398,7 +1553,8 @@ RET_same_level:
 					EXCEPTION_GP,selector & 0xfffc)
 				break;
 			default:
-				E_Exit("RET from illegal descriptor type %" sBitfs(X),desc.Type());		// or #GP(selector)
+				CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
+				return;
 			}
 
 			CPU_CHECK_COND(!desc.saved.seg.p,
@@ -1407,6 +1563,7 @@ RET_same_level:
 
 			// commit point
 			Bitu n_esp,n_ss;
+			try {
 			if (use32) {
 				offset=CPU_Pop32();
 				selector=CPU_Pop32() & 0xffff;
@@ -1419,6 +1576,12 @@ RET_same_level:
 				reg_esp+=bytes;
 				n_esp = CPU_Pop16();
 				n_ss = CPU_Pop16();
+			}
+			}
+			catch (const GuestPageFaultException &pf) {
+				(void)pf;
+				reg_esp = orig_esp;
+				throw;
 			}
 
 			CPU_CHECK_COND((n_ss & 0xfffc)==0,
@@ -1444,9 +1607,9 @@ RET_same_level:
 				"RET:Stack segment not present",
 				EXCEPTION_SS,n_ss & 0xfffc)
 
-			cpu.cpl = rpl;
+			CPU_SetCPL(rpl);
 			Segs.phys[cs]=desc.GetBase();
-			cpu.code.big=desc.Big()>0;
+			CPU_SetCodeBig(desc.Big()>0);
 			Segs.val[cs]=(selector&0xfffc) | cpu.cpl;
 			reg_eip=offset;
 
@@ -1602,6 +1765,17 @@ void CPU_SET_CRX(Bitu cr,Bitu value) {
 	case 3:
 		PAGING_SetDirBase(value);
 		break;
+	case 4:
+		{
+			bool new_pse = enable_pse && (value & 0x10);
+			if (new_pse != do_pse) {
+				do_pse = new_pse;
+				PAGING_ClearTLB();
+				LOG(LOG_CPU,LOG_NORMAL)("CR4 write 0x%x: PSE %s",value,do_pse?"on":"off");
+			}
+			cpu.cr4=value;
+		}
+		break;
 	default:
 		LOG(LOG_CPU,LOG_ERROR)("Unhandled MOV CR%d,%X",cr,value);
 		break;
@@ -1629,6 +1803,8 @@ Bitu CPU_GET_CRX(Bitu cr) {
 		return paging.cr2;
 	case 3:
 		return PAGING_GetDirBase() & 0xfffff000;
+	case 4:
+		return cpu.cr4;
 	default:
 		LOG(LOG_CPU,LOG_ERROR)("Unhandled MOV XXX, CR%d",cr);
 		break;
@@ -2035,7 +2211,7 @@ bool CPU_CPUID(void) {
 			reg_eax=0x513;		/* intel pentium */
 			reg_ebx=0;			/* Not Supported */
 			reg_ecx=0;			/* No features */
-			reg_edx=0x00000011;	/* FPU+TimeStamp/RDTSC */
+			reg_edx=0x00000011 | (enable_pse ? 0x08 : 0);
 		} else {
 			return false;
 		}
@@ -2056,6 +2232,7 @@ static Bits HLT_Decode(void) {
 	if (reg_eip!=cpu.hlt.eip || SegValue(cs) != cpu.hlt.cs) {
 		cpudecoder=cpu.hlt.old_decoder;
 	} else {
+		GOV_HALT();
 		CPU_IODelayRemoved += CPU_Cycles;
 		CPU_Cycles=0;
 	}
@@ -2064,6 +2241,7 @@ static Bits HLT_Decode(void) {
 
 void CPU_HLT(Bitu oldeip) {
 	reg_eip=oldeip;
+	GOV_HALT();
 	CPU_IODelayRemoved += CPU_Cycles;
 	CPU_Cycles=0;
 	cpu.hlt.cs=SegValue(cs);
@@ -2076,6 +2254,8 @@ void CPU_ENTER(bool use32,Bitu bytes,Bitu level) {
 	level&=0x1f;
 	Bitu sp_index=reg_esp&cpu.stack.mask;
 	Bitu bp_index=reg_ebp&cpu.stack.mask;
+	uint32_t orig_esp = reg_esp;
+	try {
 	if (!use32) {
 		sp_index-=2;
 		mem_writew(SegPhys(ss)+sp_index,reg_bp);
@@ -2103,6 +2283,12 @@ void CPU_ENTER(bool use32,Bitu bytes,Bitu level) {
 	}
 	sp_index-=bytes;
 	reg_esp=(reg_esp&cpu.stack.notmask)|((sp_index)&cpu.stack.mask);
+	}
+	catch (const GuestPageFaultException &pf) {
+		(void)pf;
+		reg_esp = orig_esp;
+		throw;
+	}
 }
 
 static void CPU_CycleIncrease(bool pressed) {
@@ -2171,6 +2357,7 @@ extern Bit32s ticksDone;
 extern Bit32u ticksScheduled;
 
 void CPU_Reset_AutoAdjust(void) {
+	CPU_IODelayBanked += CPU_IODelayRemoved;
 	CPU_IODelayRemoved = 0;
 	ticksDone = 0;
 	ticksScheduled = 0;
@@ -2216,7 +2403,7 @@ public:
 		CPU_SetFlags(FLAG_IF,FMASK_ALL);		//Enable interrupts
 		cpu.cr0=0xffffffff;
 		CPU_SET_CRX(0,0);						//Initialize
-		cpu.code.big=false;
+		CPU_SetCodeBig(false);
 		cpu.stack.mask=0xffff;
 		cpu.stack.notmask=0xffff0000;
 		cpu.stack.big=false;
@@ -2392,6 +2579,15 @@ public:
 		} else if (cputype == "pentium_slow") {
 			CPU_ArchitectureType = CPU_ARCHTYPE_PENTIUMSLOW;
 		}
+
+		{
+			const char *pse = section->Get_string("enable pse");
+			if (!strcmp(pse,"pse")) enable_pse = true;
+			else if (!strcmp(pse,"none") || !strcmp(pse,"false")) enable_pse = false;
+			else enable_pse = (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMSLOW && CPU_ArchitectureType != CPU_ARCHTYPE_MIXED);
+		}
+		do_pse = false;
+		cpu.cr4 = 0;
 
 		if (CPU_ArchitectureType>=CPU_ARCHTYPE_486NEWSLOW) CPU_extflags_toggle=(FLAG_ID|FLAG_AC);
 		else if (CPU_ArchitectureType>=CPU_ARCHTYPE_486OLDSLOW) CPU_extflags_toggle=(FLAG_AC);

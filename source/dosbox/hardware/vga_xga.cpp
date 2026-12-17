@@ -20,7 +20,9 @@
 #include <string.h>
 #include "dosbox.h"
 #include "inout.h"
+#include "mem.h"
 #include "vga.h"
+#include "vga_dirty.h"
 #include <math.h>
 #include <stdio.h>
 #include "callback.h"
@@ -147,20 +149,29 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 			break;
 		case M_LIN15:
 			if (GCC_UNLIKELY(memaddr*2 >= vga.vmemsize)) break;
-			((Bit16u*)(vga.mem.linear))[memaddr] = (Bit16u)(c&0x7fff);
+			host_writew(&vga.mem.linear[memaddr*2], (Bit16u)(c&0x7fff));
 			break;
 		case M_LIN16:
 			if (GCC_UNLIKELY(memaddr*2 >= vga.vmemsize)) break;
-			((Bit16u*)(vga.mem.linear))[memaddr] = (Bit16u)(c&0xffff);
+			host_writew(&vga.mem.linear[memaddr*2], (Bit16u)(c&0xffff));
 			break;
 		case M_LIN32:
 			if (GCC_UNLIKELY(memaddr*4 >= vga.vmemsize)) break;
-			((Bit32u*)(vga.mem.linear))[memaddr] = c;
+			host_writed(&vga.mem.linear[memaddr*4], c);
 			break;
 		default:
 			break;
 	}
+#if defined(__WIIU__)
+#if defined(__WIIU__)
+	{
+		const Bit32u bpp = (XGA_COLOR_MODE == M_LIN8) ? 1 :
+		                   (XGA_COLOR_MODE == M_LIN32) ? 4 : 2;
+		VGA_DirtyMark(memaddr * bpp, bpp);
 
+	}
+#endif
+#endif
 }
 
 Bitu XGA_GetPoint(Bitu x, Bitu y) {
@@ -173,10 +184,10 @@ Bitu XGA_GetPoint(Bitu x, Bitu y) {
 	case M_LIN15:
 	case M_LIN16:
 		if (GCC_UNLIKELY(memaddr*2 >= vga.vmemsize)) break;
-		return ((Bit16u*)(vga.mem.linear))[memaddr];
+		return host_readw(&vga.mem.linear[memaddr*2]);
 	case M_LIN32:
 		if (GCC_UNLIKELY(memaddr*4 >= vga.vmemsize)) break;
-		return ((Bit32u*)(vga.mem.linear))[memaddr];
+		return host_readd(&vga.mem.linear[memaddr*4]);
 	default:
 		break;
 	}
@@ -1146,15 +1157,13 @@ void XGA_Write(Bitu port, Bitu val, Bitu len) {
 			break;
 		case 0x83d4:
 			if(len==1) vga_write_p3d4(0,val,1);
-			else if(len==2) {
+			else {
 				vga_write_p3d4(0,val&0xff,1);
-				vga_write_p3d5(0,val>>8,1);
+				vga_write_p3d5(0,(val>>8)&0xff,1);
 			}
-			else E_Exit("unimplemented XGA MMIO");
 			break;
 		case 0x83d5:
-			if(len==1) vga_write_p3d5(0,val,1);
-			else E_Exit("unimplemented XGA MMIO");
+			vga_write_p3d5(0,val&0xff,1);
 			break;
 		default:
 			if(port <= 0x4000) {
@@ -1188,12 +1197,12 @@ Bitu XGA_Read(Bitu port, Bitu len) {
 			}
 		case 0x83d4:
 			if(len==1) return vga_read_p3d4(0,0);
-			else E_Exit("unimplemented XGA MMIO");
-			break;
+			else if(len==2) return vga_read_p3d4(0,0) | (vga_read_p3d5(0,0)<<8);
+			else return vga_read_p3d4(0,0) | (vga_read_p3d5(0,0)<<8) | 0xffff0000;
 		case 0x83d5:
 			if(len==1) return vga_read_p3d5(0,0);
-			else E_Exit("unimplemented XGA MMIO");
-			break;
+			else if(len==2) return vga_read_p3d5(0,0) | 0xff00;
+			else return vga_read_p3d5(0,0) | 0xffffff00;
 		case 0x9ae9:
 			if(xga.waitcmd.wait) return 0x4;
 			else return 0x0;

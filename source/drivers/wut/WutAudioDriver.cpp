@@ -10,6 +10,7 @@
 
 #include "../Platform.h"
 #include "WutAudioDriver.h"
+#include "WutAxThread.h"
 
 static WutAudioDriver *instance = nullptr;
 
@@ -39,6 +40,8 @@ static constexpr int AX_TV_CHANNELS = 6;
 static constexpr int AX_DRC_CHANNELS = 4;
 
 void WutAudioDriver::init() {
+	WutAxThread::start();
+	AX_THREAD_CALL(WutAudioDriver, init)
 	instance = this;
 	AXInitParams params = {};
 	params.renderer = AX_INIT_RENDERER_32KHZ;
@@ -71,6 +74,11 @@ void WutAudioDriver::stopEmulatorAudio() {
 }
 
 void WutAudioDriver::shutdown() {
+	if (!WutAxThread::onAxCore()) {
+		WutAxThread::run([](void *p) { static_cast<WutAudioDriver *>(p)->shutdown(); }, this);
+		WutAxThread::stop();
+		return;
+	}
 	stopEmulatorAudio();
 	emulatorAudio->shutdown();
 	AXDeregisterAppFrameCallback(wut_frame_callback);

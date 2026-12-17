@@ -78,6 +78,7 @@ public:
 	virtual void	AddRef()					{ refCtr++; };
 	virtual Bits	RemoveRef()					{ return --refCtr; };
 	virtual bool	UpdateDateTimeFromHost()	{ return true; }
+	virtual bool	HostIOOnly()				{ return false; }
 	void SetDrive(Bit8u drv) { hdrive=drv;}
 	Bit8u GetDrive(void) { return hdrive;}
 	Bit32u flags;
@@ -87,6 +88,10 @@ public:
 	Bits refCtr;
 	bool open;
 	char* name;
+#if defined(__WIIU__)
+	int fiow_hold = 0;
+	bool fiow_zombie = false;
+#endif
 /* Some Device Specific Stuff */
 private:
 	Bit8u hdrive;
@@ -119,6 +124,10 @@ private:
 
 class localFile : public DOS_File {
 public:
+#if defined(__WIIU__)
+	char wb_hostpath[CROSS_LEN];
+	bool wb_writable;
+#endif
 	localFile(const char* name, FILE * handle);
 	bool Read(Bit8u * data,Bit16u * size);
 	bool Write(Bit8u * data,Bit16u * size);
@@ -126,9 +135,11 @@ public:
 	bool Close();
 	Bit16u GetInformation(void);
 	bool UpdateDateTimeFromHost(void);   
+	bool HostIOOnly(void) { return on_sdcard; }
 	void FlagReadOnlyMedium(void);
 	void Flush(void);
 	FILE * fhandle; //todo handle this properly
+	bool on_sdcard;
 private:
 	bool read_only_medium;
 	enum { NONE,READ,WRITE } last_action;
@@ -256,6 +267,7 @@ public:
 	virtual bool isRemote(void)=0;
 	virtual bool isRemovable(void)=0;
 	virtual Bits UnMount(void)=0;
+	virtual bool HostIOOnly(void) { return false; }
 
 	char * GetInfo(void);
 	char curdir[DOS_PATHLENGTH];
@@ -288,4 +300,8 @@ void DOS_AddDevice(DOS_Device * adddev);
 void DOS_DelDevice(DOS_Device * dev);
 
 void VFILE_Register(const char * name,Bit8u * data,Bit32u size);
+#if defined(__WIIU__)
+void DOS_WbCacheCloseAll(void);
+void DOS_WbCacheTick(void);
+#endif
 #endif

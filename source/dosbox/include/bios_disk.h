@@ -54,8 +54,12 @@ public:
 	void Get_Geometry(Bit32u * getHeads, Bit32u *getCyl, Bit32u *getSect, Bit32u *getSectSize);
 	Bit8u GetBiosType(void);
 	Bit32u getSectSize(void);
+	Bit64u getLBA(void);
 	imageDisk(FILE *imgFile, const char *imgName, Bit32u imgSizeK, bool isHardDisk);
-	~imageDisk() { if(diskimg != NULL) { fclose(diskimg); }	};
+	~imageDisk();
+#if defined(__WIIU__)
+	bool on_sdcard;
+#endif
 
 	bool hardDrive;
 	bool active;
@@ -66,6 +70,7 @@ public:
 	Bit32u sector_size;
 	Bit32u heads,cylinders,sectors;
 private:
+	Bit8u Read_Cached(Bit32u bytenum, void * data);
 	Bit32u current_fpos;
 	enum { NONE,READ,WRITE } last_action;
 };
@@ -85,7 +90,20 @@ extern RealPt imgDTAPtr; /* Real memory location of temporary DTA pointer for fa
 extern DOS_DTA *imgDTA;
 
 void swapInDisks(void);
+#if C_FDC
+void updateFloppyDPT(void);
+extern bool imageDiskChange[MAX_DISK_IMAGES];
+
+class Section;
+void FDC_Primary_Init(Section *sec);
+bool FDC_AssignINT13Disk(unsigned char drv);
+bool FDC_UnassignINT13Disk(unsigned char drv);
+#endif
 void swapInNextDisk(void);
 bool getSwapRequest(void);
+
+void BIOS_SaveBootState(Bit8u drive_index);
+bool DOSBOX_WarmReboot(void);
+void BIOS_ShutdownDisks(void);
 
 #endif

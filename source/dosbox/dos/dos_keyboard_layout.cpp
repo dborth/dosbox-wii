@@ -440,6 +440,7 @@ Bitu keyboard_layout::read_keyboard_file(const char* keyboard_file_name, Bit32s 
 			read_buf_pos+=2;
 			i+=3;
 			if (((scan&0x7f)<=MAX_SCAN_CODE) && (scan_length>0)) {
+				const Bit8u scan_idx = scan & 0x7f;
 				// add all available mappings
 				for (Bit16u addmap=0; addmap<scan_length; addmap++) {
 					if (addmap>additional_planes+2) break;
@@ -449,22 +450,22 @@ Bitu keyboard_layout::read_keyboard_file(const char* keyboard_file_name, Bit32s 
 					if (kchar!=0) {		// key remapped
 						if (read_buf[read_buf_pos-2]&0x80) kchar|=read_buf[charptr+1]<<8;	// scancode/char pair
 						// overwrite mapping
-						current_layout[scan*layout_pages+addmap]=kchar;
+						current_layout[scan_idx*layout_pages+addmap]=kchar;
 						// clear command bit
-						current_layout[scan*layout_pages+layout_pages-2]&=~(1<<addmap);
+						current_layout[scan_idx*layout_pages+layout_pages-2]&=~(1<<addmap);
 						// add command bit
-						current_layout[scan*layout_pages+layout_pages-2]|=(read_buf[read_buf_pos-1] & (1<<addmap));
+						current_layout[scan_idx*layout_pages+layout_pages-2]|=(read_buf[read_buf_pos-1] & (1<<addmap));
 					}
 				}
 
 				// calculate max length of entries, taking into account old number of entries
-				Bit8u new_flags=current_layout[scan*layout_pages+layout_pages-1]&0x7;
+				Bit8u new_flags=current_layout[scan_idx*layout_pages+layout_pages-1]&0x7;
 				if ((read_buf[read_buf_pos-2]&0x7) > new_flags) new_flags = read_buf[read_buf_pos-2]&0x7;
 
 				// merge flag bits in as well
-				new_flags |= (read_buf[read_buf_pos-2] | current_layout[scan*layout_pages+layout_pages-1]) & 0xf0;
+				new_flags |= (read_buf[read_buf_pos-2] | current_layout[scan_idx*layout_pages+layout_pages-1]) & 0xf0;
 
-				current_layout[scan*layout_pages+layout_pages-1]=new_flags;
+				current_layout[scan_idx*layout_pages+layout_pages-1]=new_flags;
 				if (read_buf[read_buf_pos-2]&0x80) scan_length*=2;		// granularity flag (S)
 			}
 			i+=scan_length;		// advance pointer
@@ -774,7 +775,10 @@ Bitu keyboard_layout::read_codepage_file(const char* codepage_file_name, Bit32s 
 
 	TempBuffer cpi_buf_mem(65536);
 	Bit8u * cpi_buf=cpi_buf_mem.data;
-	if (!cpi_buf) return KEYB_INVALIDCPFILE;
+	if (!cpi_buf) {
+		if (tempfile) fclose(tempfile);
+		return KEYB_INVALIDCPFILE;
+	}
 	Bit32u cpi_buf_size=0,size_of_cpxdata=0;;
 	bool upxfound=false;
 	Bit16u found_at_pos=5;
@@ -805,6 +809,7 @@ Bitu keyboard_layout::read_codepage_file(const char* codepage_file_name, Bit32s 
 		// check if file is valid
 		if (dr<5) {
 			LOG(LOG_BIOS,LOG_ERROR)("Codepage file %s invalid",cp_filename);
+			fclose(tempfile);
 			return KEYB_INVALIDCPFILE;
 		}
 		// check if non-compressed cpi file
@@ -814,6 +819,7 @@ Bitu keyboard_layout::read_codepage_file(const char* codepage_file_name, Bit32s 
 			if ((cpi_buf[0]==0x7f) && (cpi_buf[1]!=0x44) && (cpi_buf[2]!=0x52) && 
 				(cpi_buf[3]!=0x46) && (cpi_buf[4]!=0x5f)) {
 				LOG(LOG_BIOS,LOG_ERROR)("Codepage file %s has unsupported DR-DOS format",cp_filename);
+				fclose(tempfile);
 				return KEYB_INVALIDCPFILE;
 			}
 			// check if compressed cpi file
@@ -840,6 +846,7 @@ Bitu keyboard_layout::read_codepage_file(const char* codepage_file_name, Bit32s 
 			}
 			if (!upxfound) {
 				LOG(LOG_BIOS,LOG_ERROR)("Codepage file %s invalid: %x",cp_filename,cpi_buf[0]);
+				fclose(tempfile);
 				return KEYB_INVALIDCPFILE;
 			} else {
 				if (next_byte<10) E_Exit("UPX-compressed cpi file, but upx-version too old");
@@ -853,6 +860,7 @@ Bitu keyboard_layout::read_codepage_file(const char* codepage_file_name, Bit32s 
 			fseek(tempfile, 0, SEEK_SET);
 			cpi_buf_size=(Bit32u)fread(cpi_buf, sizeof(Bit8u), 65536, tempfile);
 		}
+		fclose(tempfile);
 	}
 
 	if (upxfound) {
@@ -864,7 +872,10 @@ Bitu keyboard_layout::read_codepage_file(const char* codepage_file_name, Bit32s 
 
 		Bit16u seg=0;
 		Bit16u size=0x1500;
-		if (!DOS_AllocateMemory(&seg,&size)) E_Exit("Not enough free low memory to unpack data");
+		if (!DOS_AllocateMemory(&seg,&size)) {
+			LOG(LOG_BIOS,LOG_ERROR)("Not enough free low memory to unpack codepage %s",cp_filename);
+			return KEYB_INVALIDCPFILE;
+		}
 		MEM_BlockWrite((seg<<4)+0x100,cpi_buf,size_of_cpxdata);
 
 		// setup segments

@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "WutEmulatorAudio.h"
+#include "WutAxThread.h"
 #include "../Logger.h"
 
 WutEmulatorAudio::WutEmulatorAudio()
@@ -95,6 +96,7 @@ void WutEmulatorAudio::init()
 
 void WutEmulatorAudio::shutdown()
 {
+	AX_THREAD_CALL(WutEmulatorAudio, shutdown)
 	stop();
 	if (voiceL) { AXFreeVoice(voiceL); voiceL = nullptr; }
 	if (voiceR) { AXFreeVoice(voiceR); voiceR = nullptr; }
@@ -107,6 +109,7 @@ void WutEmulatorAudio::shutdown()
  ***************************************************************************/
 void WutEmulatorAudio::resetAudio()
 {
+	AX_THREAD_CALL(WutEmulatorAudio, resetAudio)
 	writePos = 0;
 	queuedFrames = 0;
 	voiceRunning = false;
@@ -119,6 +122,7 @@ void WutEmulatorAudio::resetAudio()
 
 void WutEmulatorAudio::stop()
 {
+	AX_THREAD_CALL(WutEmulatorAudio, stop)
 	if (voiceL) AXSetVoiceState(voiceL, AX_VOICE_STATE_STOPPED);
 	if (voiceR) AXSetVoiceState(voiceR, AX_VOICE_STATE_STOPPED);
 	voiceRunning = false;
@@ -133,6 +137,7 @@ void WutEmulatorAudio::stop()
  ***************************************************************************/
 void WutEmulatorAudio::startVoice()
 {
+	AX_THREAD_CALL(WutEmulatorAudio, startVoice)
 	if (!voiceL || !voiceR)
 		return;
 

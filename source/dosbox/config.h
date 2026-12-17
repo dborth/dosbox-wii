@@ -26,8 +26,20 @@
 /* Define to 1 to enable IPX networking support, requires SDL_net */
 #define C_IPX 0
 
+#ifdef HW_RVL
+#define C_APM 0
+#else
+#define C_APM 1
+#endif
+
 /* Enable some heavy debugging options */
 #define C_HEAVY_DEBUG 0
+
+#ifdef HW_RVL
+#define C_PNPBIOS 0
+#else
+#define C_PNPBIOS 1
+#endif
 
 /* The type of cpu this host has */
 #define C_TARGETCPU POWERPC
@@ -41,11 +53,23 @@
 /* Enable memory function inlining in */
 #define C_CORE_INLINE 1
 
+#ifdef HW_RVL
+#define C_IDE 0
+#else
+#define C_IDE 1
+#endif
+
 /* Enable the FPU module, still only for beta testing */
 #define C_FPU 1
 
 /* Define to 1 to use a x86 assembly fpu core */
 #define C_FPU_X86 0
+
+#ifdef HW_RVL
+#define C_FDC 0
+#else
+#define C_FDC 1
+#endif
 
 /* Define to 1 to use a unaligned memory access */
 #define C_UNALIGNED_MEMORY 0

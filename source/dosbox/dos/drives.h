@@ -72,9 +72,11 @@ public:
 	virtual bool isRemote(void);
 	virtual bool isRemovable(void);
 	virtual Bits UnMount(void);
+	virtual bool HostIOOnly(void) { return on_sdcard; }
 	const char* getBasedir() {return basedir;};
 protected:
 	char basedir[CROSS_LEN];
+	bool on_sdcard;
 private:
 	friend void DOS_Shell::CMD_SUBST(char* args);
 protected:
@@ -159,6 +161,7 @@ class imageDisk;
 class fatDrive : public DOS_Drive {
 public:
 	fatDrive(const char * sysFilename, Bit32u bytesector, Bit32u cylsector, Bit32u headscyl, Bit32u cylinders, Bit32u startSector);
+	virtual ~fatDrive();
 	virtual bool FileOpen(DOS_File * * file,char * name,Bit32u flags);
 	virtual bool FileCreate(DOS_File * * file,char * name,Bit16u attributes);
 	virtual bool FileUnlink(char * name);
@@ -434,6 +437,7 @@ public:
 	virtual bool TestDir(char * dir);
 	virtual bool RemoveDir(char * dir);
 	virtual bool MakeDir(char * dir);
+	virtual bool HostIOOnly(void) { return false; }
 private:
 	char overlaydir[CROSS_LEN];
 	bool optimize_cache_v1;

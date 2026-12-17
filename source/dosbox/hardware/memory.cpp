@@ -37,7 +37,7 @@
 #define MAX_LINKS	((MAX_MEMORY*1024/4)+4096)
 #else
 #define SAFE_MEMORY	32
-#define MAX_MEMORY	64
+#define MAX_MEMORY	132
 #define MAX_PAGE_ENTRIES (MAX_MEMORY*1024*1024/4096)
 #define LFB_PAGES	512
 #define MAX_LINKS	((MAX_MEMORY*1024/4)+4096)		//Hopefully enough
@@ -47,6 +47,8 @@ struct LinkBlock {
 	Bitu used;
 	Bit32u pages[MAX_LINKS];
 };
+
+#define MEM_HWWIN_SLOTS 8
 
 static struct MemoryBlock {
 	Bitu pages;
@@ -61,6 +63,11 @@ static struct MemoryBlock {
 		PageHandler *mmiohandler;
 	} lfb;
 	struct {
+		Bitu		start_page;
+		Bitu		end_page;
+		PageHandler *handler;
+	} vwin[MEM_HWWIN_SLOTS];
+	struct {
 		bool enabled;
 		Bit8u controlport;
 	} a20;
@@ -68,6 +75,36 @@ static struct MemoryBlock {
 
 HostPt MemBase;
 
+extern bool do_pse;
+static INLINE PhysPt LinToPhysNoFault(PhysPt lin) {
+	if (!paging.enabled)
+		return (lin < (Bit64u)MEM_TotalPages()*4096u) ? lin : ~(PhysPt)0;
+	Bitu lp=lin>>12;
+	PhysPt dir_addr=(paging.base.page<<12)+(lp>>10)*4;
+	if ((Bit64u)dir_addr+4u >= (Bit64u)MEM_TotalPages()*4096u) return ~(PhysPt)0;
+	Bit32u pde=phys_readd(dir_addr);
+	if (!(pde&1)) return ~(PhysPt)0;
+	if (do_pse && (pde&0x80))
+		return ((pde&0xFFC00000u)|(lin&0x3fffffu));
+	PhysPt tbl_addr=(pde&0xFFFFF000u)+(lp&0x3ff)*4;
+	if ((Bit64u)tbl_addr+4u >= (Bit64u)MEM_TotalPages()*4096u) return ~(PhysPt)0;
+	Bit32u pte=phys_readd(tbl_addr);
+	if (!(pte&1)) return ~(PhysPt)0;
+	return (pte&0xFFFFF000u)+(lin&0xfffu);
+}
+bool MEM_LinReadableNoFault(PhysPt lin,bool user) {
+	if (!paging.enabled) return LinToPhysNoFault(lin)!=~(PhysPt)0;
+	Bitu lp=lin>>12;
+	PhysPt dir_addr=(paging.base.page<<12)+(lp>>10)*4;
+	if ((Bit64u)dir_addr+4u >= (Bit64u)MEM_TotalPages()*4096u) return false;
+	Bit32u pde=phys_readd(dir_addr);
+	if (!(pde&1) || (user && !(pde&4))) return false;
+	if (do_pse && (pde&0x80)) return true;
+	PhysPt tbl_addr=(pde&0xFFFFF000u)+(lp&0x3ff)*4;
+	if ((Bit64u)tbl_addr+4u >= (Bit64u)MEM_TotalPages()*4096u) return false;
+	Bit32u pte=phys_readd(tbl_addr);
+	return (pte&1) && (!user || (pte&4));
+}
 class IllegalPageHandler : public PageHandler {
 public:
 	IllegalPageHandler() {
@@ -142,10 +179,54 @@ void MEM_SetLFB(Bitu page, Bitu pages, PageHandler *handler, PageHandler *mmioha
 	PAGING_ClearTLB();
 }
 
+void MEM_SetHWWindow(Bitu page, Bitu pages, PageHandler *handler) {
+	memory.vwin[0].handler=handler;
+	memory.vwin[0].start_page=page;
+	memory.vwin[0].end_page=page+pages;
+	PAGING_ClearTLB();
+}
+
+int MEM_AddHWWindow(Bitu page, Bitu pages, PageHandler *handler) {
+	for (int i=0;i<MEM_HWWIN_SLOTS;i++) {
+		if (memory.vwin[i].handler==NULL) {
+			memory.vwin[i].handler=handler;
+			memory.vwin[i].start_page=page;
+			memory.vwin[i].end_page=page+pages;
+			PAGING_ClearTLB();
+			return i;
+		}
+	}
+	return -1;
+}
+
+void MEM_ClearHWWindow(Bitu page) {
+	for (int i=0;i<MEM_HWWIN_SLOTS;i++) {
+		if (memory.vwin[i].handler!=NULL &&
+			memory.vwin[i].start_page==page) {
+			memory.vwin[i].handler=NULL;
+			memory.vwin[i].start_page=0;
+			memory.vwin[i].end_page=0;
+		}
+	}
+	PAGING_ClearTLB();
+}
+
 PageHandler * MEM_GetPageHandler(Bitu phys_page) {
 	if (phys_page<memory.pages) {
 		return memory.phandlers[phys_page];
-	} else if ((phys_page>=memory.lfb.start_page) && (phys_page<memory.lfb.end_page)) {
+	}
+	PageHandler *best = NULL;
+	Bitu best_span = ~(Bitu)0;
+	for (int i=0;i<MEM_HWWIN_SLOTS;i++) {
+		if ((memory.vwin[i].handler!=NULL) &&
+			(phys_page>=memory.vwin[i].start_page) &&
+			(phys_page<memory.vwin[i].end_page)) {
+			Bitu span = memory.vwin[i].end_page - memory.vwin[i].start_page;
+			if (span < best_span) { best_span = span; best = memory.vwin[i].handler; }
+		}
+	}
+	if (best) return best;
+	if ((phys_page>=memory.lfb.start_page) && (phys_page<memory.lfb.end_page)) {
 		return memory.lfb.handler;
 	} else if ((phys_page>=memory.lfb.start_page+0x01000000/4096) &&
 				(phys_page<memory.lfb.start_page+0x01000000/4096+16)) {
@@ -549,8 +630,7 @@ HostPt GetMemBase(void) { return MemBase; }
 
 /* Guest RAM and its page tables are taken once, at the largest size this
  * platform allows, and kept across restarts (see keepalloc.h). A smaller
- * memsize just uses the front of them. 63 MB on Wii U ("max 63 to solve
- * problems with certain xms handlers"), MAX_MEMORY on Wii. */
+ * memsize just uses the front of them. 131 MB on Wii U, MAX_MEMORY on Wii. */
 #ifdef HW_RVL
 #define MEM_LARGEST_MB	MAX_MEMORY
 #else
@@ -592,8 +672,9 @@ public:
 		memset(&memory,0,sizeof(memory));	/* first boot state (lfb, links, a20) */
 		/* Zeroed: the guest expects cleared memory, and on a restart this
 		 * is last run's RAM */
-		MemBase = (Bit8u*)Keep_Get(guest_ram,(size_t)memsize*1024*1024,(size_t)MEM_LARGEST_MB*1024*1024,true);
+		MemBase = (Bit8u*)Keep_Get(guest_ram,(size_t)memsize*1024*1024 + 4,(size_t)MEM_LARGEST_MB*1024*1024 + 4,true);
 		if (!MemBase) E_Exit("Can't allocate main memory of %d MB",memsize);
+		memset((void*)(MemBase+memsize*1024*1024),0xFF,4);
 		memory.pages = (memsize*1024*1024)/4096;
 		/* The data for the different page information blocks */
 		memory.phandlers=phandlers_store;

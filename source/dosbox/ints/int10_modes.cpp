@@ -24,6 +24,9 @@
 #include "inout.h"
 #include "int10.h"
 #include "vga.h"
+#if defined(__WIIU__)
+#include "vga_dirty.h"
+#endif
 
 #define _EGA_HALF_CLOCK		0x0001
 #define _EGA_LINE_DOUBLE	0x0002
@@ -476,6 +479,10 @@ static void FinishSetMode(bool clearmem) {
 			/* Hack we just access the memory directly */
 			memset(vga.mem.linear,0,vga.vmemsize);
 			memset(vga.fastmem, 0, VGA_FASTMEM_SIZE);	// not vmemsize<<1: fastmem is VGA_FASTMEM_SIZE since 867276a
+#if defined(__WIIU__)
+			VGA_DirtyMark(0, (Bit32u)vga.vmemsize);
+			VGA_DirtyFullFrame();
+#endif
 		}
 	}
 	/* Setup the BIOS */
