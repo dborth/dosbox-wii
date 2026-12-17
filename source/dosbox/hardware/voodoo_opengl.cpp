@@ -71,9 +71,10 @@ struct FFKey {
 static FFKey s_lastFFKey; static bool s_ffValid;
 
 #define LFBQ_RING        512u
+#define FRAME_RING       2
 #define LFBQ_VERT_FLOATS 36u
 #define GX2_DSC_EPS      7.62939453125e-6f
-static float           s_lfbQuadVerts[LFBQ_RING][LFBQ_VERT_FLOATS]
+static float           s_lfbQuadVerts[FRAME_RING][LFBQ_RING][LFBQ_VERT_FLOATS]
                        __attribute__((aligned(GX2_VERTEX_BUFFER_ALIGNMENT)));
 static unsigned        s_lfbQuadUsed;
 static unsigned        s_lfbDrawTag = 1;
@@ -141,7 +142,6 @@ typedef struct {
 
 #define MAX_VERTICES    (30000 * 3)
 
-#define FRAME_RING      2
 #define VERTEX_SIZE     sizeof(GX2VoodooVertex)
 #define NUM_ATTRIBS     11
 
@@ -184,6 +184,7 @@ typedef struct {
     UINT8        lfbQuad;
     UINT8        lfbTag;
     UINT16       lfbSlot;
+    UINT8        lfbFrame;
     int16_t      lfbX0, lfbY0, lfbX1, lfbY1;
 } VoodooBatch;
 
@@ -1714,7 +1715,7 @@ static void gx2_lfb_quad_draw(const VoodooBatch *b) {
                        GX2_BLEND_COMBINE_MODE_ADD);
     GX2SetAlphaTest(GX2_TRUE, GX2_COMPARE_FUNC_GEQUAL,
                     ((float)b->lfbTag - 0.5f) / 255.0f);
-    const float *quad = s_lfbQuadVerts[b->lfbSlot % LFBQ_RING];
+    const float *quad = s_lfbQuadVerts[b->lfbFrame % FRAME_RING][b->lfbSlot % LFBQ_RING];
     GX2SetAttribBuffer(0, LFBQ_VERT_FLOATS * 4, 24, (void *)quad);
     GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES, 6, 0, 1);
     GX2SetAlphaTest(GX2_FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
@@ -3553,6 +3554,7 @@ static void gx2_lfb_underlay(unsigned int idx) {
         qb->drawBufIdx = (UINT8)idx;
         qb->lfbTag     = (UINT8)(s_lfbDrawTag & 0xFFu);
         qb->lfbSlot    = (UINT16)slot;
+        qb->lfbFrame   = (UINT8)gx2.frameSlot;
         qb->lfbX0 = (int16_t)dx0; qb->lfbX1 = (int16_t)dx1;
         qb->lfbY0 = (int16_t)dy0; qb->lfbY1 = (int16_t)dy1;
         const unsigned bw = gx2.lfbBackW, bh = gx2.lfbBackH;
@@ -3561,7 +3563,7 @@ static void gx2_lfb_underlay(unsigned int idx) {
         const float y0 = 1.0f - dy0 * ih, y1 = 1.0f - (dy1 + 1) * ih;
         const float u0 = dx0 * iw * 0.5f, u1 = (dx1 + 1) * iw * 0.5f;
         const float v0 = dy0 * ih * 0.5f, v1 = (dy1 + 1) * ih * 0.5f;
-        float *qv = s_lfbQuadVerts[slot];
+        float *qv = s_lfbQuadVerts[gx2.frameSlot][slot];
         qv[0]=x0; qv[1]=y0; qv[2]=0; qv[3]=1; qv[4]=u0; qv[5]=v0;
         qv[6]=x1; qv[7]=y1; qv[8]=0; qv[9]=1; qv[10]=u1; qv[11]=v1;
         qv[12]=x1; qv[13]=y0; qv[14]=0; qv[15]=1; qv[16]=u1; qv[17]=v0;
