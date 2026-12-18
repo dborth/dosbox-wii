@@ -52,6 +52,7 @@ public:
 	Bit32u filelength;
 	Bit32u currentSector;
 	Bit32u curSectOff;
+	fatDrive::ChainPos chainPos;
 	Bit8u sectorBuffer[512];
 	/* Record of where in the directory structure this file is located */
 	Bit32u dirCluster;
@@ -111,7 +112,7 @@ bool fatFile::Read(Bit8u * data, Bit16u *size) {
 	}
 
 	if (!loadedSector) {
-		currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos);
+		currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos, &chainPos);
 		if(currentSector == 0) {
 			/* EOC reached before EOF */
 			*size = 0;
@@ -133,7 +134,7 @@ bool fatFile::Read(Bit8u * data, Bit16u *size) {
 		data[sizecount++] = sectorBuffer[curSectOff++];
 		seekpos++;
 		if(curSectOff >= myDrive->getSectorSize()) {
-			currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos);
+			currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos, &chainPos);
 			if(currentSector == 0) {
 				/* EOC reached before EOF */
 				//LOG_MSG("EOC reached before EOF, seekpos %d, filelen %d", seekpos, filelength);
@@ -181,7 +182,7 @@ bool fatFile::Write(Bit8u * data, Bit16u *size) {
 		}
 		filelength = ((filelength - 1) / clustSize + 1) * clustSize;
 		while(filelength < seekpos) {
-			if(myDrive->appendCluster(firstCluster) == 0) goto finalizeWrite; // out of space
+			if(myDrive->appendCluster(firstCluster, &chainPos) == 0) goto finalizeWrite; // out of space
 			filelength += clustSize;
 		}
 		if(filelength > seekpos) filelength = seekpos;
@@ -195,17 +196,17 @@ bool fatFile::Write(Bit8u * data, Bit16u *size) {
 				firstCluster = myDrive->getFirstFreeClust();
 				if(firstCluster == 0) goto finalizeWrite; // out of space
 				myDrive->allocateCluster(firstCluster, 0);
-				currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos);
+				currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos, &chainPos);
 				myDrive->readSector(currentSector, sectorBuffer);
 				loadedSector = true;
 			}
 			if (!loadedSector) {
-				currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos);
+				currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos, &chainPos);
 				if(currentSector == 0) {
 					/* EOC reached before EOF - try to increase file allocation */
-					myDrive->appendCluster(firstCluster);
+					myDrive->appendCluster(firstCluster, &chainPos);
 					/* Try getting sector again */
-					currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos);
+					currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos, &chainPos);
 					if(currentSector == 0) {
 						/* No can do. lets give up and go home.  We must be out of room */
 						goto finalizeWrite;
@@ -222,7 +223,7 @@ bool fatFile::Write(Bit8u * data, Bit16u *size) {
 		if(curSectOff >= myDrive->getSectorSize()) {
 			if(loadedSector) myDrive->writeSector(currentSector, sectorBuffer);
 
-			currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos);
+			currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos, &chainPos);
 			if(currentSector == 0) loadedSector = false;
 			else {
 				curSectOff = 0;
@@ -263,7 +264,7 @@ bool fatFile::Seek(Bit32u *pos, Bit32u type) {
 
 	if(seekto<0) seekto = 0;
 	seekpos = (Bit32u)seekto;
-	currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos);
+	currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos, &chainPos);
 	if (currentSector == 0) {
 		/* not within file size, thus no sector is available */
 		loadedSector = false;
@@ -535,16 +536,23 @@ Bit32u fatDrive::getClusterSize(void) {
 	return bootbuffer.sectorspercluster * bootbuffer.bytespersector;
 }
 
-Bit32u fatDrive::getAbsoluteSectFromBytePos(Bit32u startClustNum, Bit32u bytePos) {
-	return  getAbsoluteSectFromChain(startClustNum, bytePos / bootbuffer.bytespersector);
+Bit32u fatDrive::getAbsoluteSectFromBytePos(Bit32u startClustNum, Bit32u bytePos, ChainPos *pos) {
+	return  getAbsoluteSectFromChain(startClustNum, bytePos / bootbuffer.bytespersector, pos);
 }
 
-Bit32u fatDrive::getAbsoluteSectFromChain(Bit32u startClustNum, Bit32u logicalSector) {
+Bit32u fatDrive::getAbsoluteSectFromChain(Bit32u startClustNum, Bit32u logicalSector, ChainPos *pos) {
 	Bit32s skipClust = logicalSector / bootbuffer.sectorspercluster;
 	Bit32u sectClust = logicalSector % bootbuffer.sectorspercluster;
 
 	Bit32u currentClust = startClustNum;
 	Bit32u testvalue;
+	Bit32u index = 0;
+	if(pos && pos->start == startClustNum && pos->gen == chainGen && pos->clust >= 2 &&
+	   pos->index <= (Bit32u)skipClust) {
+		currentClust = pos->clust;
+		index = pos->index;
+		skipClust -= (Bit32s)pos->index;
+	}
 
 	while(skipClust!=0) {
 		bool isEOF = false;
@@ -569,13 +577,21 @@ Bit32u fatDrive::getAbsoluteSectFromChain(Bit32u startClustNum, Bit32u logicalSe
 			return 0;
 		}
 		currentClust = testvalue;
+		++index;
 		--skipClust;
 	}
 
+	if(pos) {
+		pos->start = startClustNum;
+		pos->clust = currentClust;
+		pos->index = index;
+		pos->gen = chainGen;
+	}
 	return (getClustFirstSect(currentClust) + sectClust);
 }
 
 void fatDrive::deleteClustChain(Bit32u startCluster, Bit32u bytePos) {
+	chainGen++;
 	Bit32u clustSize = getClusterSize();
 	Bit32u endClust = (bytePos + clustSize - 1) / clustSize;
 	Bit32u countClust = 1;
@@ -623,10 +639,15 @@ void fatDrive::deleteClustChain(Bit32u startCluster, Bit32u bytePos) {
 	}
 }
 
-Bit32u fatDrive::appendCluster(Bit32u startCluster) {
+Bit32u fatDrive::appendCluster(Bit32u startCluster, ChainPos *pos) {
 	Bit32u testvalue;
 	Bit32u currentClust = startCluster;
 	bool isEOF = false;
+	Bit32u index = 0;
+	if(pos && pos->start == startCluster && pos->gen == chainGen && pos->clust >= 2) {
+		currentClust = pos->clust;
+		index = pos->index;
+	}
 	
 	while(!isEOF) {
 		testvalue = getClusterValue(currentClust);
@@ -643,6 +664,7 @@ Bit32u fatDrive::appendCluster(Bit32u startCluster) {
 		}
 		if(isEOF) break;
 		currentClust = testvalue;
+		++index;
 	}
 
 	Bit32u newClust = getFirstFreeClust();
@@ -652,6 +674,13 @@ Bit32u fatDrive::appendCluster(Bit32u startCluster) {
 	if(!allocateCluster(newClust, currentClust)) return 0;
 
 	zeroOutCluster(newClust);
+
+	if(pos) {
+		pos->start = startCluster;
+		pos->clust = newClust;
+		pos->index = index + 1;
+		pos->gen = chainGen;
+	}
 
 	return newClust;
 }

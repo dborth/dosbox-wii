@@ -46,7 +46,7 @@ bool voodoo_w_compact(UINT32 offset, UINT32 data);
 #ifdef __WIIU__
 const UINT8 *voodoo_dither_lookup(UINT32 fbzm, int y);
 bool voodoo_lfb_direct_active(void);
-void voodoo_lfb_direct_sync(void);
+bool voodoo_lfb_direct_sync(void);
 void voodoo_lfb_direct_swap_begin(void);
 #endif
 

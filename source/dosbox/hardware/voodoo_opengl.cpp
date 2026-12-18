@@ -32,6 +32,7 @@
 #include "voodoo_def.h"
 #include "voodoo_gx2_cache.h"
 #include "voodoo_lfbfill.h"
+#include "host_zero.h"
 
 #ifdef __WIIU__
 
@@ -70,9 +71,10 @@ struct FFKey {
 static FFKey s_lastFFKey; static bool s_ffValid;
 
 #define LFBQ_RING        512u
+#define FRAME_RING       2
 #define LFBQ_VERT_FLOATS 36u
 #define GX2_DSC_EPS      7.62939453125e-6f
-static float           s_lfbQuadVerts[LFBQ_RING][LFBQ_VERT_FLOATS]
+static float           s_lfbQuadVerts[FRAME_RING][LFBQ_RING][LFBQ_VERT_FLOATS]
                        __attribute__((aligned(GX2_VERTEX_BUFFER_ALIGNMENT)));
 static unsigned        s_lfbQuadUsed;
 static unsigned        s_lfbDrawTag = 1;
@@ -140,7 +142,6 @@ typedef struct {
 
 #define MAX_VERTICES    (30000 * 3)
 
-#define FRAME_RING      2
 #define VERTEX_SIZE     sizeof(GX2VoodooVertex)
 #define NUM_ATTRIBS     11
 
@@ -183,6 +184,7 @@ typedef struct {
     UINT8        lfbQuad;
     UINT8        lfbTag;
     UINT16       lfbSlot;
+    UINT8        lfbFrame;
     int16_t      lfbX0, lfbY0, lfbX1, lfbY1;
 } VoodooBatch;
 
@@ -512,7 +514,7 @@ static bool gx2_scene_ensure(unsigned int w, unsigned int h) {
         gx2.sceneImg[i] = memalign(cb->surface.alignment,
                                  cb->surface.imageSize);
         if (!gx2.sceneImg[i]) goto fail;
-        memset(gx2.sceneImg[i], 0, cb->surface.imageSize);
+        host_zero(gx2.sceneImg[i], cb->surface.imageSize);
         cb->surface.image = gx2.sceneImg[i];
         GX2InitColorBufferRegs(cb);
 
@@ -553,7 +555,7 @@ static bool gx2_scene_ensure(unsigned int w, unsigned int h) {
     gx2.sceneDepthData = memalign(gx2.sceneDepth.surface.alignment,
                                   gx2.sceneDepth.surface.imageSize);
     if (!gx2.sceneDepthData) goto fail;
-    memset(gx2.sceneDepthData, 0, gx2.sceneDepth.surface.imageSize);
+    host_zero(gx2.sceneDepthData, gx2.sceneDepth.surface.imageSize);
     gx2.sceneDepth.surface.image = gx2.sceneDepthData;
     GX2InitDepthBufferRegs(&gx2.sceneDepth);
     DCFlushRange(gx2.sceneDepthData, gx2.sceneDepth.surface.imageSize);
@@ -1236,7 +1238,7 @@ bool voodoo_ogl_init(voodoo_state *v) {
                 (unsigned)((size_t)MAX_VERTICES * VERTEX_SIZE * FRAME_RING));
         return false;
     }
-    memset(gx2.vertexAlloc, 0, (size_t)MAX_VERTICES * VERTEX_SIZE * FRAME_RING);
+    host_zero(gx2.vertexAlloc, (size_t)MAX_VERTICES * VERTEX_SIZE * FRAME_RING);
     gx2.frameSlot = 0;
     gx2.vertexBuf = gx2.vertexAlloc;
 
@@ -1713,7 +1715,7 @@ static void gx2_lfb_quad_draw(const VoodooBatch *b) {
                        GX2_BLEND_COMBINE_MODE_ADD);
     GX2SetAlphaTest(GX2_TRUE, GX2_COMPARE_FUNC_GEQUAL,
                     ((float)b->lfbTag - 0.5f) / 255.0f);
-    const float *quad = s_lfbQuadVerts[b->lfbSlot % LFBQ_RING];
+    const float *quad = s_lfbQuadVerts[b->lfbFrame % FRAME_RING][b->lfbSlot % LFBQ_RING];
     GX2SetAttribBuffer(0, LFBQ_VERT_FLOATS * 4, 24, (void *)quad);
     GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES, 6, 0, 1);
     GX2SetAlphaTest(GX2_FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
@@ -2973,7 +2975,7 @@ static void gx2_lfb_ensure_depth(unsigned int w, unsigned int h) {
             gx2.lfbDepthW = gx2.lfbDepthH = 0;
             return;
         }
-        memset(gx2.lfbDepth, 0, (size_t)w * h * 2);
+        host_zero(gx2.lfbDepth, (size_t)w * h * 2);
         gx2.lfbDepthW = w;
         gx2.lfbDepthH = h;
     }
@@ -3006,7 +3008,7 @@ static void gx2_lfb_ensure_depth(unsigned int w, unsigned int h) {
         gx2.auxTexPitch = 0;
         return;
     }
-    memset(gx2.auxTexData, 0, s->imageSize);
+    host_zero(gx2.auxTexData, s->imageSize);
     s->image = gx2.auxTexData;
     GX2InitTextureRegs(&gx2.auxTex);
     s->height    = h;
@@ -3049,7 +3051,7 @@ static bool gx2_auxown_ensure(unsigned int cw, unsigned int ch) {
             gx2.auxOwnW = gx2.auxOwnH = 0;
             return false;
         }
-        memset(gx2.auxOwnData[i], 0, s->imageSize);
+        host_zero(gx2.auxOwnData[i], s->imageSize);
         s->image = gx2.auxOwnData[i];
         GX2InitColorBufferRegs(&gx2.auxOwnCbuf[i]);
         gx2.auxOwnCbuf[i].viewMip       = 0;
@@ -3176,7 +3178,7 @@ static bool gx2_auxown_gpu_reset(unsigned w, unsigned ry0, unsigned ry1,
         GX2CalcSurfaceSizeAndAlignment(t);
         s_aoZeroData = memalign(t->alignment, t->imageSize);
         if (!s_aoZeroData) return false;
-        memset(s_aoZeroData, 0, t->imageSize);
+        host_zero(s_aoZeroData, t->imageSize);
         t->image = s_aoZeroData;
         GX2InitTextureRegs(&s_aoZeroTex);
         GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_CPU |
@@ -3530,8 +3532,8 @@ static void gx2_lfb_underlay(unsigned int idx) {
         for (int i = 0; i < 3; i++) {
             if (!gx2.lfbShad[i].csMask) continue;
             const int mp = gx2.lfbShad[i].csMaskPitch;
-            memset(gx2.lfbShad[i].csMask, 0,
-                   (size_t)gx2.lfbBackH * mp);
+            host_zero(gx2.lfbShad[i].csMask,
+                      (size_t)gx2.lfbBackH * mp);
             GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_TEXTURE |
                                             GX2_INVALIDATE_MODE_CPU),
                           gx2.lfbShad[i].csMask,
@@ -3552,6 +3554,7 @@ static void gx2_lfb_underlay(unsigned int idx) {
         qb->drawBufIdx = (UINT8)idx;
         qb->lfbTag     = (UINT8)(s_lfbDrawTag & 0xFFu);
         qb->lfbSlot    = (UINT16)slot;
+        qb->lfbFrame   = (UINT8)gx2.frameSlot;
         qb->lfbX0 = (int16_t)dx0; qb->lfbX1 = (int16_t)dx1;
         qb->lfbY0 = (int16_t)dy0; qb->lfbY1 = (int16_t)dy1;
         const unsigned bw = gx2.lfbBackW, bh = gx2.lfbBackH;
@@ -3560,7 +3563,7 @@ static void gx2_lfb_underlay(unsigned int idx) {
         const float y0 = 1.0f - dy0 * ih, y1 = 1.0f - (dy1 + 1) * ih;
         const float u0 = dx0 * iw * 0.5f, u1 = (dx1 + 1) * iw * 0.5f;
         const float v0 = dy0 * ih * 0.5f, v1 = (dy1 + 1) * ih * 0.5f;
-        float *qv = s_lfbQuadVerts[slot];
+        float *qv = s_lfbQuadVerts[gx2.frameSlot][slot];
         qv[0]=x0; qv[1]=y0; qv[2]=0; qv[3]=1; qv[4]=u0; qv[5]=v0;
         qv[6]=x1; qv[7]=y1; qv[8]=0; qv[9]=1; qv[10]=u1; qv[11]=v1;
         qv[12]=x1; qv[13]=y0; qv[14]=0; qv[15]=1; qv[16]=u1; qv[17]=v0;
@@ -4095,7 +4098,11 @@ static void lfb_direct_sync(void) {
     Voodoo_LfbProtBoundary();
 }
 void voodoo_lfb_direct_swap_begin(void) { s_dirfEpoch++; }
-void voodoo_lfb_direct_sync(void) { lfb_direct_sync(); }
+bool voodoo_lfb_direct_sync(void) {
+    if (!voodoo_lfb_direct_active()) return false;
+    lfb_direct_sync();
+    return true;
+}
 
 bool voodoo_lfb_wt_dword(Bit32u bandDword, Bit32u d) {
     if (!voodoo_lfb_direct_active()) return false;
