@@ -862,11 +862,21 @@ static void testDeviceList()
 	SampleControls_ResetHardware();
 }
 
+// What a driver reports: the buttons are held on a hardware profile, and the channel's merged buttons are their union
+static void hold(InputPadData & pad, uint32_t hw, uint32_t buttons)
+{
+	pad.hw_buttons_h[hw] = buttons;
+	pad.buttons_h = 0;
+	for(uint32_t i = 0; i < INPUT_HW_MAX; i++)
+		if(pad.hw_connected[i])
+			pad.buttons_h |= pad.hw_buttons_h[i];
+}
+
 static void testDpadForDos()
 {
 	const uint32_t dpad = INPUT_BTN_UP | INPUT_BTN_DOWN | INPUT_BTN_LEFT | INPUT_BTN_RIGHT;
 	InputPadData wm = padWith({ INPUT_HW_WIIMOTE });
-	wm.buttons_h = INPUT_BTN_UP | INPUT_BTN_A;
+	hold(wm, INPUT_HW_WIIMOTE, INPUT_BTN_UP | INPUT_BTN_A);
 
 	CHECK(PadIsLoneWiimote(wm));
 	CHECK(PadIsLoneWiimote(padWith({ INPUT_HW_WIIMOTE, INPUT_HW_NUNCHUK })));
@@ -880,16 +890,40 @@ static void testDpadForDos()
 	const uint32_t to[4] = { INPUT_BTN_LEFT, INPUT_BTN_RIGHT, INPUT_BTN_DOWN, INPUT_BTN_UP };
 	for(int i = 0; i < 4; i++)
 	{
-		wm.buttons_h = from[i] | INPUT_BTN_PLUS | INPUT_BTN_1;
+		hold(wm, INPUT_HW_WIIMOTE, from[i] | INPUT_BTN_PLUS | INPUT_BTN_1);
 		CHECK(PadButtonsForDos(wm, true) == (to[i] | INPUT_BTN_PLUS | INPUT_BTN_1));
 	}
-	wm.buttons_h = dpad;
+	hold(wm, INPUT_HW_WIIMOTE, dpad);
 	CHECK(PadButtonsForDos(wm, true) == dpad);									// a full cross turns into itself
 
 	// anything else on the channel keeps its D-pad, whatever the Wiimote's flag says
 	InputPadData both = padWith({ INPUT_HW_WIIMOTE, INPUT_HW_GAMECUBE });
-	both.buttons_h = INPUT_BTN_UP;
+	hold(both, INPUT_HW_GAMECUBE, INPUT_BTN_UP);
 	CHECK(PadButtonsForDos(both, true) == INPUT_BTN_UP);
+	// and two devices on a channel add up
+	hold(both, INPUT_HW_WIIMOTE, INPUT_BTN_B);
+	CHECK(PadButtonsForDos(both, false) == (INPUT_BTN_UP | INPUT_BTN_B));
+}
+
+// A tap on the GamePad's screen gives the channel's merged buttons an A for the menu's widgets (the controller does that,
+// drivers/InputController.cpp). What DOS gets must not have it, or every tap on the trackpad would fire joystick button 1.
+static void testTouchTapIsNotAButton()
+{
+	InputPadData gp = padWith({ INPUT_HW_DRC });
+	gp.buttons_d = gp.buttons_h = INPUT_BTN_A;				// the tap's A: on the merged buttons only
+	CHECK(PadHeldByHardware(gp) == 0);
+	CHECK(PadButtonsForDos(gp, false) == 0);
+	CHECK(PadButtonsForDos(gp, true) == 0);
+
+	// the same channel's real buttons still go through, tap or no tap
+	hold(gp, INPUT_HW_DRC, INPUT_BTN_X);
+	gp.buttons_h |= INPUT_BTN_A;
+	CHECK(PadButtonsForDos(gp, false) == INPUT_BTN_X);
+
+	// a profile that is not connected holds nothing, whatever is left in it
+	InputPadData gone = padWith({ INPUT_HW_WIIMOTE });
+	gone.hw_buttons_h[INPUT_HW_CLASSIC] = INPUT_BTN_A;
+	CHECK(PadHeldByHardware(gone) == 0);
 }
 
 class FakeHardware : public ControlsHardware
@@ -1304,6 +1338,7 @@ int main()
 	testPadTypeFromHal();
 	testDeviceList();
 	testDpadForDos();
+	testTouchTapIsNotAButton();
 	testHardwareSeam();
 	testDpadRouting();
 	testStickMouseSetting();

@@ -97,6 +97,9 @@ class GuiGameBrowser : public GuiElement
 		void showRow(int slot, int index);
 		GuiTrigger * trigA;
 		GuiTrigger * trigHeldA;
+
+		GuiScrollTouch scroll;		// scrolling by touch: a drag in the list, or a finger on the scrollbar
+
 		bool listChanged;
 		//!\endcond
 };

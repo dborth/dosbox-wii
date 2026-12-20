@@ -28,7 +28,11 @@
 //! True when the channel holds a Wiimote and nothing else that has its own D-pad (a Nunchuk adds no D-pad).
 bool PadIsLoneWiimote(const InputPadData & pad);
 
-//! The channel's merged held buttons as the emulated machine gets them: a lone Wiimote held sideways has its
+//! What the channel's hardware is holding: the union of the per-hardware profiles. Unlike the merged buttons_h this
+//! has no touch tap in it (the controller adds a tap's A to the merged buttons so the menu's widgets can click).
+uint32_t PadHeldByHardware(const InputPadData & pad);
+
+//! The channel's held buttons as the emulated machine gets them (PadHeldByHardware, so no touch): a lone Wiimote held sideways has its
 //! D-pad turned a quarter turn, so the directions are the ones the player holds it by. The joystick the shim
 //! builds and the live highlight on the setup screen both read this, so they cannot disagree.
 uint32_t PadButtonsForDos(const InputPadData & pad, bool sideways);

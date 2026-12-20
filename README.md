@@ -1094,7 +1094,7 @@ The same rows as the Wii U Pro Controller, drawn as a GamePad, with **L Click** 
 - **Wiimote pointer:** only **player 1's** Wiimote is used, on its own or with a Nunchuk attached. It is not available while a Classic Controller or Wii U Pro Controller is attached.
 - **Player 1's Wiimote A and B are always also the left and right mouse buttons.** This is fixed, and it is in addition to whatever the preset gives A and B. A game that reads both the mouse and the joystick or keyboard sees both.
 - **USB mouse:** left, right and middle buttons and movement. The wheel is not read.
-- **GamePad touch screen** (Wii U build): a trackpad. Dragging moves the cursor, a tap is a left click, and **ZR** and **ZL** are the left and right buttons while the GamePad is connected. These are fixed, whatever the buttons are set to. While the on-screen keyboard is open, the touch screen belongs to it.
+- **GamePad touch screen** (Wii U build): a trackpad. Dragging moves the cursor, a quick tap that does not move is a left click, and **ZR** and **ZL** are the left and right buttons while the GamePad is connected. These are fixed, whatever the buttons are set to. Touch never counts as a GamePad button, so a tap does not press joystick fire or any button you have set. While the on-screen keyboard is open, the touch screen belongs to it.
 
 ### The D-pad and the joystick
 

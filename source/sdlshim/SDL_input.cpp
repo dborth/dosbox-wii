@@ -641,6 +641,13 @@ static void SetMouseButton(Uint8 * source, int button, bool pressed)
  *   tap        left click
  *   ZR / ZL    left / right button, held (so ZR + drag drags)
  *
+ * The touch is read as the controller recognizes it (InputController::touch(),
+ * drivers/TouchGesture.h), not through the pointer and A button the menu's
+ * widgets get: a drag hides that pointer, and a tap only gives its A for one
+ * frame. The tap is the recognizer's (lifted without moving past its slop);
+ * this adds only the DOS side: how long the click is held, and that a tap is
+ * a quick one, as a press of a few moments is not a click on a trackpad.
+ *
  * The picture position comes from EmulatorVideoDriver::mapPointerToUnit(),
  * which follows however the game is placed on the GamePad, but clamps at the
  * picture's edge: a finger dragged past it stops moving the cursor.
@@ -649,12 +656,10 @@ static void SetMouseButton(Uint8 * source, int button, bool pressed)
 #define TOUCH_SPEED       1.0f  // 1.0: a drag across the picture crosses the DOS screen
 #define TAP_MAX_MS        250   // longer than this is not a tap
 #define TAP_HOLD_MS       40    // how long a tap's click is held, so DOS sees it
-#define TAP_SLOP_CANVAS   10.0f // finger movement (canvas units) that still counts as a tap
 
-static bool touchDown = false;
-static bool touchMoved = false;
+static bool touchDown = false;   // the finger has been placed on the picture: motion is relative to touchU/V
+static bool touchBegan = false;  // it went down while emulating (a touch that began in the menu is not a tap here)
 static float touchU = 0, touchV = 0;          // last position in the picture, 0..1
-static float touchStartX = 0, touchStartY = 0; // where it began, canvas units
 static float touchRemX = 0, touchRemY = 0;     // motion smaller than a whole unit, carried over
 static Ticks touchStartTime = 0;
 static bool tapActive = false;
@@ -663,7 +668,7 @@ static Ticks tapStartTime = 0;
 static void ResetTouch(void)
 {
 	touchDown = false;
-	touchMoved = false;
+	touchBegan = false;
 	touchRemX = touchRemY = 0;
 	tapActive = false;
 	touchButtons = 0;
@@ -673,19 +678,12 @@ static void PollTouch(void)
 {
 	const Ticks now = SystemTime::now();
 
-	// The GamePad is whichever controller reports it
-	const InputPadData * pad = NULL;
-	for (int i = 0; i < 4; i++) {
-		const InputPadData & p = controller[i]->getPadData();
-		if (p.hw_connected[INPUT_HW_DRC]) {
-			pad = &p;
-			break;
-		}
-	}
+	// The GamePad's touch screen is reported on channel 0
+	const InputController * pad = controller[0];
 
 	// Touch belongs to the on-screen keyboard while it is open. Anything held
 	// is let go, and a touch in progress is not a tap when it ends.
-	if (!pad || OSK_IsActive()) {
+	if (!pad || !pad->getPadData().hw_connected[INPUT_HW_DRC] || OSK_IsActive()) {
 		// release first: SetMouseButton() only reports a change
 		SetMouseButton(&touchButtons, SDL_BUTTON_LEFT, false);
 		SetMouseButton(&touchButtons, SDL_BUTTON_RIGHT, false);
@@ -693,24 +691,27 @@ static void PollTouch(void)
 		return;
 	}
 
-	const uint32_t buttons = pad->hw_buttons_h[INPUT_HW_DRC];
+	const TouchGesture & g = pad->touch();
+	const uint32_t buttons = pad->getPadData().hw_buttons_h[INPUT_HW_DRC];
 
 	// A tap's click ends after a short hold
 	if (tapActive && SystemTime::diffMillisecs(tapStartTime, now) >= TAP_HOLD_MS)
 		tapActive = false;
 
+	if (g.began) {
+		touchBegan = true;
+		touchDown = false;
+		touchStartTime = now;
+		touchRemX = touchRemY = 0;
+	}
+
 	float u = 0, v = 0;
 	EmulatorVideoDriver * emu = platform->getVideo()->getEmulatorVideo();
-	const bool touching = pad->isTouch && pad->validPointer && emu &&
-		emu->mapPointerToUnit(pad->cursor_x, pad->cursor_y, true, &u, &v);
 
-	if (touching) {
+	if (g.active && emu && emu->mapPointerToUnit(g.x, g.y, true, &u, &v)) {
 		if (!touchDown) {
+			// the first sample only says where the finger is
 			touchDown = true;
-			touchMoved = false;
-			touchStartX = pad->cursor_x;
-			touchStartY = pad->cursor_y;
-			touchStartTime = now;
 			touchRemX = touchRemY = 0;
 		}
 		else {
@@ -725,18 +726,16 @@ static void PollTouch(void)
 
 		touchU = u;
 		touchV = v;
-
-		if (!touchMoved &&
-			(fabsf(pad->cursor_x - touchStartX) > TAP_SLOP_CANVAS ||
-			 fabsf(pad->cursor_y - touchStartY) > TAP_SLOP_CANVAS))
-			touchMoved = true;
 	}
-	else if (touchDown) {
-		touchDown = false;
-		if (!touchMoved && SystemTime::diffMillisecs(touchStartTime, now) <= TAP_MAX_MS) {
+
+	if (g.ended) {
+		if (g.tapped && touchBegan && SystemTime::diffMillisecs(touchStartTime, now) <= TAP_MAX_MS) {
 			tapActive = true;
 			tapStartTime = now;
 		}
+		touchDown = false;
+		touchBegan = false;
+		touchRemX = touchRemY = 0;
 	}
 
 	SetMouseButton(&touchButtons, SDL_BUTTON_LEFT, tapActive || (buttons & INPUT_TRIGGER_ZR) != 0);

@@ -23,9 +23,23 @@ bool DpadEventKeepsJoystick(const char * event)
 	return event && strncmp(event, "jhat_", 5) == 0;
 }
 
+uint32_t PadHeldByHardware(const InputPadData & pad)
+{
+	// The channel's merged buttons_h also carries the A that the controller gives a touch tap, for the menu's
+	// widgets. The hardware profiles hold only what was pressed, so a tap on the GamePad's screen never fires a
+	// joystick button.
+	uint32_t b = 0;
+	for (uint32_t hw = 0; hw < INPUT_HW_MAX; hw++)
+	{
+		if (pad.hw_connected[hw])
+			b |= pad.hw_buttons_h[hw];
+	}
+	return b;
+}
+
 uint32_t PadButtonsForDos(const InputPadData & pad, bool sideways)
 {
-	const uint32_t b = pad.buttons_h;
+	const uint32_t b = PadHeldByHardware(pad);
 	if (!sideways || !PadIsLoneWiimote(pad))
 		return b;
 

@@ -3,6 +3,7 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++14 -O1 -g -Wall -Wno-unused-parameter
 ROOT = ../..
+FT_CFLAGS ?= $(shell pkg-config --cflags freetype2 2>/dev/null || echo -I/usr/include/freetype2)
 SRC = $(ROOT)/source
 SHARED = ../shared
 
@@ -36,7 +37,19 @@ videooutput_test: videooutput_test.cpp $(SRC)/drivers/VideoOutputModes.h $(SRC)/
 busy_test: busy_test.cpp $(SRC)/menu/menubusypacer.h
 	$(CXX) $(CXXFLAGS) -I$(SRC)/menu -o $@ busy_test.cpp
 
-check: model_test mapper_test dosprogram_test games_test gameslist_test gamesave_test autoboot_test nav_test busy_test videooutput_test
+# Touch: the contact tracker, the gesture recognizer and the InputController's pointer and A button as they follow
+# them, and scrolling by touch (both are the libgui tests, run against this tree's copy). They use the real
+# InputController, so they need the FreeType headers (Platform.h), and run under the address and undefined-behaviour
+# sanitizers.
+touch_test: touch_test.cpp $(SRC)/drivers/TouchGesture.cpp $(SRC)/drivers/TouchGesture.h $(SRC)/drivers/InputTouch.h $(SRC)/drivers/InputController.cpp $(SRC)/drivers/InputController.h
+	$(CXX) -std=c++14 -O1 -g -Wall -Wno-unused-parameter -fsanitize=address,undefined -fno-omit-frame-pointer -I$(SRC) $(FT_CFLAGS) -o $@ touch_test.cpp $(SRC)/drivers/TouchGesture.cpp $(SRC)/drivers/InputController.cpp
+
+scroll_test: scroll_test.cpp $(SRC)/libgui/GuiScroll.h $(SRC)/libgui/GuiScrollTouch.cpp $(SRC)/libgui/GuiScrollTouch.h $(SRC)/drivers/TouchGesture.cpp $(SRC)/drivers/InputController.cpp
+	$(CXX) -std=c++14 -O1 -g -Wall -Wno-unused-parameter -fsanitize=address,undefined -fno-omit-frame-pointer -I$(SRC) $(FT_CFLAGS) -o $@ scroll_test.cpp $(SRC)/libgui/GuiScrollTouch.cpp $(SRC)/drivers/TouchGesture.cpp $(SRC)/drivers/InputController.cpp
+
+check: touch_test scroll_test model_test mapper_test dosprogram_test games_test gameslist_test gamesave_test autoboot_test nav_test busy_test videooutput_test
+	./touch_test
+	./scroll_test
 	./model_test
 	./mapper_test
 	./dosprogram_test
@@ -51,6 +64,6 @@ check: model_test mapper_test dosprogram_test games_test gameslist_test gamesave
 all: check
 
 clean:
-	rm -f model_test mapper_test dosprogram_test games_test gameslist_test gamesave_test nav_test busy_test videooutput_test
+	rm -f touch_test scroll_test model_test mapper_test dosprogram_test games_test gameslist_test gamesave_test nav_test busy_test videooutput_test
 
 .PHONY: all check clean

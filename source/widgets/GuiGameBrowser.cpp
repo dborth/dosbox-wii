@@ -469,6 +469,37 @@ void GuiGameBrowser::update(InputController * controller)
 	else if(wasDragging)
 		listChanged = true; // snap the thumb to the list position
 
+	// touch: a drag in the list scrolls it, and a finger on the scrollbar holds the thumb
+	{
+		GuiScrollMetrics m;
+		m.rowsTotal = count;
+		m.rowsVisible = CARD_PAGESIZE;
+		m.firstRow = listOffset;
+		m.rowPitch = CB_ROW_HEIGHT;
+		m.areaLeft = this->getLeft();
+		m.areaTop = this->getTop() + (height - CARD_PAGESIZE * CB_ROW_HEIGHT) / 2;
+		m.areaRight = this->getLeft() + CB_PAD + rowWidth + CB_ROW_GAP;
+		m.areaBottom = m.areaTop + CARD_PAGESIZE * CB_ROW_HEIGHT;
+		m.trackLeft = this->getLeft() + width - CB_SB_INSET - CB_SB_WIDTH;
+		m.trackRight = this->getLeft() + width;
+		m.trackTop = this->getTop() + CB_SB_TRACK_Y;
+		m.trackHeight = trackHeight;
+		m.thumbHeight = thumbHeight;
+
+		int first;
+		if(scroll.update(controller, m, first))
+		{
+			listOffset = first;
+			listChanged = true;
+		}
+		if(scroll.thumbHeld())
+		{
+			dragging = true;
+			dragPos = scroll.thumbPos();
+			listChanged = true;
+		}
+	}
+
 	readRows();
 
 	// A InputController with no live signal this frame must not be able to claim or evict a selection just by taking

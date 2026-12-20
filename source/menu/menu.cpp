@@ -95,7 +95,8 @@ bool UpdateGui()
 	{
 		const InputPadData & pad = controller[i]->getPadData();
 
-		if(pad.validPointer)
+		// (a finger has no cursor: what it touches shows it)
+		if(pad.validPointer && !pad.isTouch)
 		{
 			cursorImg[i].setPosition(pad.cursor_x - cursorImg[i].getWidth() / 2,
 				pad.cursor_y - cursorImg[i].getHeight() / 2);

@@ -8,6 +8,15 @@
  ***************************************************************************/
 #pragma once
 
+#include <cstdint>
+#include "InputData.h"
+
+//!The kinds of haptic feedback the menu asks for
+enum class Haptic {
+	Hover,  //!< the pointer moved onto something (a short tick)
+	Tap     //!< a touch tap was recognized: the lightest pulse the hardware can give
+};
+
 enum {
 	WIIMOTE_ORIENTATION_VERTICAL = 0,
 	WIIMOTE_ORIENTATION_HORIZONTAL,
@@ -30,6 +39,17 @@ class InputDriver
 		virtual void setGameRumble(int channel, int frames) = 0;
 		virtual void ensureGameRumble(int channel, int frames) = 0;
 		virtual void setContinuousRumble(int channel, bool continuous) = 0;
+
+		//! Requests a haptic pulse. \param sourceHw the hardware profile whose screen was touched (INPUT_HW_DRC), so
+		//! only that device vibrates; INPUT_HW_MAX means every device of the channel. The default is the plain
+		//! rumble tick, which is all a motor that is only on or off (Wiimote, GameCube pad) can do.
+		virtual void pulse(int channel, Haptic kind, uint32_t sourceHw = INPUT_HW_MAX)
+		{
+			(void)kind;
+			(void)sourceHw;
+			setRumble(channel, true);
+		}
+		
 		//!Stops every motor on every channel and clears all pending rumble state
 		virtual void stopAllRumble() = 0;
 		

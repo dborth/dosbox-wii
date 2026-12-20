@@ -63,7 +63,7 @@ class HalControlsHardware : public ControlsHardware
 			// the GamePad is channel 0's DRC profile
 			const InputPadData& drc = controller[0]->getPadData();
 			d.gamepadPresent = drc.hw_connected[INPUT_HW_DRC];
-			d.gamepadTouch = d.gamepadPresent && drc.validPointer && drc.isTouch;
+			d.gamepadTouch = d.gamepadPresent && controller[0]->touch().active;
 			d.gamepadBattery = d.gamepadPresent ? (int)(drc.hw_battery_level[INPUT_HW_DRC] > 100 ? 100 : drc.hw_battery_level[INPUT_HW_DRC]) : -1;
 			return d;
 		}
