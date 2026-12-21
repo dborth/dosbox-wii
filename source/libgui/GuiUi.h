@@ -38,6 +38,8 @@ std::string GuiFormat(const char * fmt, ...);
 
 //!The text a bound function writes (see GuiLabel::bind()): a buffer of SIZE bytes in the caller's frame, so making
 //!a different text every frame costs no allocation. Text that does not fit is cut on a whole character.
+//!Bound text is shown as it is written: it is not looked up for translation, so a function that wants a translation
+//!says so with tr(), trFormat() or Tr().
 //!\ingroup grp_builder
 class UiText
 {

@@ -11,12 +11,18 @@
 #include <stdint.h>
 #include "EmulatorAudioDriver.h"
 
+//!Platform audio backend GuiSound delegates to: fixed one-shot PCM voices
+//!plus one background OGG stream. Exactly one driver implements this and
+//!assigns the single global Platform instance.
+//!\ingroup grp_pal
 class AudioDriver
 {
 	public:
 		virtual ~AudioDriver() = default;
 
+		//!Allocates the backend's audio resources. Does not start playback; see start().
 		virtual void init() = 0;
+		//!Releases everything init() allocated. Call stop() first.
 		virtual void shutdown() = 0;
 		virtual void startEmulatorAudio() = 0;
 		virtual void stopEmulatorAudio() = 0;
