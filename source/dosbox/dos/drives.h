@@ -180,14 +180,17 @@ public:
 	virtual bool isRemovable(void);
 	virtual Bits UnMount(void);
 public:
+	struct ChainPos {
+		Bit32u start = 0, clust = 0, index = 0, gen = 0;
+	};
 	Bit8u readSector(Bit32u sectnum, void * data);
 	Bit8u writeSector(Bit32u sectnum, void * data);
-	Bit32u getAbsoluteSectFromBytePos(Bit32u startClustNum, Bit32u bytePos);
+	Bit32u getAbsoluteSectFromBytePos(Bit32u startClustNum, Bit32u bytePos, ChainPos *pos = NULL);
 	Bit32u getSectorSize(void);
 	Bit32u getClusterSize(void);
-	Bit32u getAbsoluteSectFromChain(Bit32u startClustNum, Bit32u logicalSector);
+	Bit32u getAbsoluteSectFromChain(Bit32u startClustNum, Bit32u logicalSector, ChainPos *pos = NULL);
 	bool allocateCluster(Bit32u useCluster, Bit32u prevCluster);
-	Bit32u appendCluster(Bit32u startCluster);
+	Bit32u appendCluster(Bit32u startCluster, ChainPos *pos = NULL);
 	void deleteClustChain(Bit32u startCluster, Bit32u bytePos);
 	Bit32u getFirstFreeClust(void);
 	bool directoryBrowse(Bit32u dirClustNumber, direntry *useEntry, Bit32s entNum, Bit32s start=0);
@@ -223,6 +226,7 @@ private:
 
 	Bit32u cwdDirCluster;
 	Bit32u dirPosition; /* Position in directory search */
+	Bit32u chainGen = 1;
 
 	Bit8u fatSectBuffer[1024];
 	Bit32u curFatSect;
