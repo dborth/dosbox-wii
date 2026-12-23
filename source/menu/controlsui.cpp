@@ -551,14 +551,14 @@ void TargetChooserView::keyPane(GuiLayout& pane, int player, int w)
 	struct Tab { const char * label; int width; int capW; int capH; std::vector<Row> rows; };
 	const std::vector<Tab> tabs = {
 		// left and right modifiers are different keys, so each side has its own row, one under the other
-		{ "Common", 44, 58, 26, { { { "Enter", "Esc", "Space", "Tab" }, 0 }, { { "Backspace", "LCtrl", "LAlt", "LShift" }, 0 }, { { "RCtrl", "RAlt", "RShift" }, 60 }, { { "Up", "Down", "Left", "Right" }, 0 } } },
-		{ "A-Z", 24, 22, 30, { { { "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P" }, 0 }, { { "A", "S", "D", "F", "G", "H", "J", "K", "L" }, 11 }, { { "Z", "X", "C", "V", "B", "N", "M" }, 23 } } },
-		{ "0-9", 24, 22, 30, { { { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" }, 0 } } },
-		{ "F-keys", 34, 36, 30, { { { "F1", "F2", "F3", "F4", "F5", "F6" }, 0 }, { { "F7", "F8", "F9", "F10", "F11", "F12" }, 0 } } },
-		{ "Edit", 26, 54, 30, { { { "PgUp", "PgDn", "Home", "End" }, 0 }, { { "Ins", "Del", "CapsLk", "ScrLk" }, 0 }, { { "PrtSc", "Pause" }, 0 } } },
-		{ "Symbols", 42, 36, 30, { { { "Minus", "Equals", "Comma", "Period", "Slash", "Semicolon" }, 0 }, { { "Quote", "[", "]", "Backslash", "Grave", "Less" }, 0 } } },
+		{ "Common", 47, 58, 26, { { { "Enter", "Esc", "Space", "Tab" }, 0 }, { { "Backspace", "LCtrl", "LAlt", "LShift" }, 0 }, { { "RCtrl", "RAlt", "RShift" }, 60 }, { { "Up", "Down", "Left", "Right" }, 0 } } },
+		{ "A-Z", 27, 22, 30, { { { "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P" }, 0 }, { { "A", "S", "D", "F", "G", "H", "J", "K", "L" }, 11 }, { { "Z", "X", "C", "V", "B", "N", "M" }, 23 } } },
+		{ "0-9", 27, 22, 30, { { { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" }, 0 } } },
+		{ "F-keys", 37, 36, 30, { { { "F1", "F2", "F3", "F4", "F5", "F6" }, 0 }, { { "F7", "F8", "F9", "F10", "F11", "F12" }, 0 } } },
+		{ "Edit", 29, 54, 30, { { { "PgUp", "PgDn", "Home", "End" }, 0 }, { { "Ins", "Del", "CapsLk", "ScrLk" }, 0 }, { { "PrtSc", "Pause" }, 0 } } },
+		{ "Symbols", 45, 36, 30, { { { "Minus", "Equals", "Comma", "Period", "Slash", "Semicolon" }, 0 }, { { "Quote", "[", "]", "Backslash", "Grave", "Less" }, 0 } } },
 		// the number pad, laid out as on a keyboard (many DOS games move with it)
-		{ "Keypad", 40, 54, 20, { { { "NumLk", "KP /", "KP *", "KP -" }, 0 }, { { "KP 7", "KP 8", "KP 9", "KP +" }, 0 }, { { "KP 4", "KP 5", "KP 6", "KP Enter" }, 0 }, { { "KP 1", "KP 2", "KP 3", "KP ." }, 0 }, { { "KP 0" }, 0 } } },
+		{ "Keypad", 43, 54, 20, { { { "NumLk", "KP /", "KP *", "KP -" }, 0 }, { { "KP 7", "KP 8", "KP 9", "KP +" }, 0 }, { { "KP 4", "KP 5", "KP 6", "KP Enter" }, 0 }, { { "KP 1", "KP 2", "KP 3", "KP ." }, 0 }, { { "KP 0" }, 0 } } },
 	};
 
 	// open on the tab with the key in use
@@ -672,7 +672,7 @@ void TargetChooserView::selectCategory()
 TargetChooserView::TargetChooserView(const char * controlName, int player, int control, const BindingTarget& now, const BindingTarget& defaultTarget, const GuiPopover::Anchor& anchor) :
 	GuiPopover(anchor, MenuPopover_Insets(anchor)),
 	current(now), picked(), shown(0), done(false), hintText("Move over a kind to see its choices"),
-	listen(false), listenKind(TARGET::KEY), kinds(0), keyTab(0), keyTabs(0), keyCaps(0), keyPanel(-1), panelWidth(380), panelHeight(0)
+	listen(false), listenKind(TARGET::KEY), kinds(0), keyTab(0), keyTabs(0), keyCaps(0), keyPanel(-1), panelWidth(404), panelHeight(0)
 {
 	ControlsModel& m = Controls();
 	const std::vector<BindingTarget> suggested = m.suggestions(player, control);

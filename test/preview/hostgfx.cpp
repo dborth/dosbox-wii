@@ -167,6 +167,12 @@ class HostGlyphs : public GlyphRenderer
 			if(tex)
 				quad(*(Tex *)tex, true, x, y, w, h, 0, 1, 1, color, 1.0f);
 		}
+		// as on the console: the quad lands on the pixels it was placed on, not on whole design units
+		void drawQuadF(void * tex, float x, float y, float w, float h, const PixelColor& color) override
+		{
+			if(tex)
+				quad(*(Tex *)tex, true, std::lround(x * gScale) / gScale, std::lround(y * gScale) / gScale, w, h, 0, 1, 1, color, 1.0f);
+		}
 		void drawFeature(int16_t x, int16_t y, uint16_t w, uint16_t h, const PixelColor& c) override
 		{
 			for(int py = (int)(y * gScale); py < (int)((y + h) * gScale); py++)
