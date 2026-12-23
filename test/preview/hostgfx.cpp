@@ -181,7 +181,11 @@ class HostVideo : public VideoDriver
 		int cw = 640, ch = 480;
 		HostImages images;
 		HostGlyphs glyphs;
-		void init(int, int) override {}
+		void init(int, DisplayAspect) override {}
+		void place(float scale)
+		{
+			setView(ViewTransform::Fit(cw, ch, (int)std::lround(cw * scale), (int)std::lround(ch * scale), (float)cw / ch));
+		}
 		void shutdown() override {}
 		void startMenuVideo() override {}
 		void renderMenu() override {}
@@ -191,7 +195,6 @@ class HostVideo : public VideoDriver
 		uint32_t getFrameTimer() override { return 0; }
 		int getRefreshRate() const override { return 60; }
 		float getDeltaTime() const override { return 1.0f; }	// transitions finish at once
-		float getUIScale() const override { return gScale; }
 		ImageRenderer * getImageRenderer() override { return &images; }
 		GlyphRenderer * getGlyphRenderer() override { return &glyphs; }
 		EmulatorVideoDriver * getEmulatorVideo() override { return nullptr; }
@@ -227,17 +230,16 @@ extern const unsigned int font_ttf_size;
 
 Platform * platform = nullptr;
 
-void HostInit(int w, int h, float scale, float ax, float ay)
+void HostInit(int w, int h, float scale, float assetScale)
 {
 	gScale = scale;
 	host = new HostPlatform;
 	host->video.cw = w;
 	host->video.ch = h;
 	PlatformConfig c;
-	c.canvasWidth = w;
 	c.canvasHeight = h;
-	c.assetScaleX = ax;
-	c.assetScaleY = ay;
+	c.assetScale = assetScale;
+	host->video.place(scale);
 	host->init(c);
 	platform = host;
 	fb.w = (int)std::lround(w * scale);
@@ -245,7 +247,7 @@ void HostInit(int w, int h, float scale, float ax, float ay)
 	fb.px.assign((size_t)fb.w * fb.h * 4, 255);
 	static std::vector<uint8_t> scratch(8u << 20);	// PNG rows are staged here while an image decodes
 	GuiImageData::setDecodeScratch(scratch.data(), (unsigned int)scratch.size());
-	fontSystem = new GuiTextRenderer(font_ttf, (FT_Long)font_ttf_size, host->video.getGlyphRenderer(), scale);
+	fontSystem = new GuiTextRenderer(font_ttf, (FT_Long)font_ttf_size, host->video.getGlyphRenderer(), scale, scale);
 }
 
 void HostClear(uint8_t r, uint8_t g, uint8_t b)
@@ -255,24 +257,10 @@ void HostClear(uint8_t r, uint8_t g, uint8_t b)
 
 const std::vector<uint8_t>& HostPixels(int& w, int& h) { w = fb.w; h = fb.h; return fb.px; }
 
-bool HostSavePng(const char * path, bool wide, bool guides)
+bool HostSavePng(const char * path, bool guides)
 {
 	int ow = fb.w, oh = fb.h;
 	std::vector<uint8_t> out = fb.px;
-	if(wide)
-	{
-		ow = (int)std::lround(fb.h * 16.0 / 9.0);
-		out.assign((size_t)ow * oh * 4, 255);
-		for(int y = 0; y < oh; y++)
-			for(int x = 0; x < ow; x++)
-			{
-				const float sxf = (x + 0.5f) * fb.w / ow - 0.5f;
-				const int x0 = std::max(0, std::min(fb.w - 1, (int)std::floor(sxf))), x1 = std::min(fb.w - 1, x0 + 1);
-				const float f = std::max(0.0f, std::min(1.0f, sxf - x0));
-				for(int c = 0; c < 3; c++)
-					out[((size_t)y * ow + x) * 4 + c] = clamp8(fb.px[((size_t)y * fb.w + x0) * 4 + c] * (1 - f) + fb.px[((size_t)y * fb.w + x1) * 4 + c] * f);
-			}
-	}
 	if(guides)
 	{
 		// 5% overscan margin (the area a CRT may hide); drawn as a thin red frame

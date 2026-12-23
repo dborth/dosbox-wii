@@ -15,7 +15,8 @@
 #include "OgcVideoDriver.h"
 #include "../EmulatorVideoLayout.h"
 
-// The emulator view uses the same 640x480 design space as the menu
+// The picture is placed in a 640x480 space covering the whole frame buffer,
+// whatever the shape of the screen (see toMenuCanvas())
 #define CANVAS_W 640
 #define CANVAS_H 480
 
@@ -436,6 +437,24 @@ void OgcEmulatorVideo::recalculateScaling()
 	updateScaling = false;
 }
 
+//! The picture is placed in units spanning the whole frame buffer (CANVAS_W x
+//! CANVAS_H). The menu's canvas differs from that on a 16:9 console, where its
+//! units are square and it is wider than 640
+void OgcEmulatorVideo::toMenuCanvas(float* x, float* y, float* w, float* h) const
+{
+	if (!videoDriver)
+		return;
+
+	const ViewTransform& menu = videoDriver->getView();
+	const float perX = (float) menu.targetWidth / CANVAS_W;
+	const float perY = (float) menu.targetHeight / CANVAS_H;
+
+	*x = (*x * perX - menu.x) / menu.scaleX;
+	*y = (*y * perY - menu.y) / menu.scaleY;
+	*w = *w * perX / menu.scaleX;
+	*h = *h * perY / menu.scaleY;
+}
+
 bool OgcEmulatorVideo::getCanvasRect(float* x, float* y, float* w, float* h)
 {
 	if (frameWidth <= 0 || frameHeight <= 0)
@@ -445,10 +464,12 @@ bool OgcEmulatorVideo::getCanvasRect(float* x, float* y, float* w, float* h)
 	if (frameW <= 0.0f || frameH <= 0.0f)
 		return false;
 
-	if (x) *x = frameX;
-	if (y) *y = frameY;
-	if (w) *w = frameW;
-	if (h) *h = frameH;
+	float rx = frameX, ry = frameY, rw = frameW, rh = frameH;
+	toMenuCanvas(&rx, &ry, &rw, &rh);
+	if (x) *x = rx;
+	if (y) *y = ry;
+	if (w) *w = rw;
+	if (h) *h = rh;
 	return true;
 }
 
@@ -459,8 +480,11 @@ bool OgcEmulatorVideo::mapPointerToUnit(float canvasX, float canvasY, bool, floa
 	if (!u || !v || frameW <= 0.0f || frameH <= 0.0f) // scaling hasn't been computed yet
 		return false;
 
-	float fx = (canvasX - frameX) / frameW;
-	float fy = (canvasY - frameY) / frameH;
+	float x = frameX, y = frameY, w = frameW, h = frameH;
+	toMenuCanvas(&x, &y, &w, &h);
+
+	float fx = (canvasX - x) / w;
+	float fy = (canvasY - y) / h;
 	*u = fx < 0.0f ? 0.0f : (fx > 1.0f ? 1.0f : fx);
 	*v = fy < 0.0f ? 0.0f : (fy > 1.0f ? 1.0f : fy);
 	return true;
@@ -716,6 +740,7 @@ bool OgcEmulatorVideo::getSnapshotInfo(FrameSnapshotInfo* info) const
 	// screen (a 528 line mode against the menu's 576). Same mode: no change.
 	if (videoDriver && videoDriver->getVideoMode())
 		VideoOutput_RemapCanvasY(snapExtent, ExtentOf(videoDriver->getVideoMode()), CANVAS_H, &info->y, &info->h);
+	toMenuCanvas(&info->x, &info->y, &info->w, &info->h);
 	return true;
 }
 

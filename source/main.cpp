@@ -77,11 +77,8 @@ static void SwitchAudioMode(int mode)
 static void InitApp()
 {
 	PlatformConfig platformConfig;
-	platformConfig.canvasWidth = 640;
-	platformConfig.canvasHeight = 480;
 #ifdef __WIIU__
-	platformConfig.assetScaleX = 3.0f;
-	platformConfig.assetScaleY = 2.25f;
+	platformConfig.assetScale = 2.25f; // data/images_hd, drawn for 1080p
 #endif
 	platform->init(platformConfig);
 
@@ -94,7 +91,8 @@ static void InitApp()
 
 	keyboard = OSK_WrapKeyboard(platform->getKeyboard());
 
-	fontSystem = new GuiTextRenderer(font_ttf, font_ttf_size, platform->getVideo()->getGlyphRenderer(), platform->getVideo()->getUIScale());
+	fontSystem = new GuiTextRenderer(font_ttf, font_ttf_size, platform->getVideo()->getGlyphRenderer(),
+		platform->getVideo()->getTextScaleX(), platform->getVideo()->getTextScaleY());
 
 #ifdef __WIIU__
 	GuiImageData::setDecodeScratch(malloc(IMAGE_DECODE_SCRATCH_SIZE), IMAGE_DECODE_SCRATCH_SIZE);

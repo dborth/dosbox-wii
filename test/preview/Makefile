@@ -1,5 +1,5 @@
 # Renders the controller screens (and the chrome they share) to PNG on a PC, with no console toolchain:
-#   make -C test/preview            -> test/preview/out/*.png
+#   make -C test/preview            -> test/preview/out/*.png, and out/wide/*.png for 16:9
 #   make -C test/preview SCALE=1    -> render at the Wii's 1x text size instead of 2x
 # Needs FreeType and libpng headers, and python3.
 CXX ?= g++
@@ -33,8 +33,9 @@ preview: preview.cpp hostgfx.cpp hoststubs.cpp $(GEN)/assets.cpp $(GEN)/GuiTextR
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ $(LIBS)
 
 out/.stamp: preview
-	mkdir -p out
+	mkdir -p out/wide
 	./preview out $(SCALE)
+	./preview out/wide $(SCALE) 856
 	touch $@
 
 clean:

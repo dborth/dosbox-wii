@@ -51,7 +51,8 @@ static MenuPageFrame buildFrame(UiScope& ui, GuiOverlay& page, const char * titl
 
 	f.hint = &ui.label().fontSize(MENU_PAGE_HINT_FONT).textColor(MenuChromeTextMuted());
 	f.hint->bind(hint);
-	f.hint->setMaxWidth(hintWidth); // the hint scrolls when longer; the rest of the footer is for buttons
+	// hintWidth is for a 640 wide screen; a wider one has that much more footer
+	f.hint->setMaxWidth(hintWidth + sw - 640); // the hint scrolls when longer; the rest of the footer is for buttons
 	f.hint->setScroll(SCROLL::HORIZONTAL);
 	f.footerRight = &ui.row().gap(10).align(LAYOUT_ALIGN::CENTRE);
 	GuiLayout& footer = ui.row().size(sw, MENU_BAR_BOTTOM_H).pad(MENU_PAGE_MARGIN, 0).align(LAYOUT_ALIGN::CENTRE)

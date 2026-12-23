@@ -39,10 +39,18 @@ int main()
 	// ---- mapping onto the canvas
 	{
 		float x, y;
-		TouchMapToCanvas(640, 360, 1280, 720, 640, 480, x, y);
+		const ViewTransform same = ViewTransform::Fit(640, 480, 640, 480, 4.0f / 3.0f);
+		TouchMapToCanvas(640, 360, 1280, 720, same, x, y);
 		CHECK(x == 320 && y == 240, "centre maps to centre: %g,%g", x, y);
-		TouchMapToCanvas(-5, 9999, 1280, 720, 640, 480, x, y);
+		TouchMapToCanvas(-5, 9999, 1280, 720, same, x, y);
 		CHECK(x == 0 && y == 480, "clamped to the canvas: %g,%g", x, y);
+
+		// a 4:3 canvas on a 16:9 panel has bars at the sides
+		const ViewTransform barred = ViewTransform::Fit(640, 480, 854, 480, 16.0f / 9.0f);
+		TouchMapToCanvas(640, 360, 1280, 720, barred, x, y);
+		CHECK(x == 320 && y == 240, "centre with bars: %g,%g", x, y);
+		TouchMapToCanvas(0, 0, 1280, 720, barred, x, y);
+		CHECK(x == 0, "a touch on the bar is the canvas edge: %g", x);
 	}
 
 	// ---- tracker: one primary finger

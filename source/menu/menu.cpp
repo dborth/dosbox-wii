@@ -8,6 +8,7 @@
  * UpdateGui().
  ***************************************************************************/
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -391,6 +392,8 @@ static void WindowCredits()
  * screen-size RGBA buffer, no converted copy of the frame.
  ***************************************************************************/
 #define BACKGROUND_BRIGHTNESS	0.4f
+//! How much every other 3 line band is darkened (of 255)
+#define BACKGROUND_STRIPE		30
 
 //! The widest frame the background is built from
 #define BACKGROUND_MAX_WIDTH	640
@@ -400,6 +403,7 @@ struct BackgroundSource
 	EmulatorVideoDriver * emu;
 	int width, height;		// of the snapshot
 	float x, y, w, h;		// where the frame goes on the canvas
+	float unitsPerTexel;	// the texture can be narrower than the canvas
 
 	// The two most recently read rows. The texture is filled top to bottom
 	// and each pixel needs the source row above and below its position, so
@@ -430,7 +434,7 @@ static const uint8_t * BackgroundRow(BackgroundSource * s, int y, int keep)
 static void BackgroundPixel(int x, int y, PixelColor * out, void * userdata)
 {
 	BackgroundSource * s = (BackgroundSource *) userdata;
-	const float fx = (x + 0.5f - s->x) / s->w;
+	const float fx = ((x + 0.5f) * s->unitsPerTexel - s->x) / s->w;
 	const float fy = (y + 0.5f - s->y) / s->h;
 
 	out->a = 255;
@@ -470,14 +474,18 @@ static void BackgroundPixel(int x, int y, PixelColor * out, void * userdata)
 		rgb[i] = (uint8_t)((top + (bottom - top) * ty) * BACKGROUND_BRIGHTNESS);
 	}
 
-	out->r = rgb[0];
-	out->g = rgb[1];
-	out->b = rgb[2];
+	// The stripes are baked in: GuiImage::setStripe() draws them at the
+	// texture's width, not the width it is stretched to
+	const int shade = (y % 6 < 3) ? 255 - BACKGROUND_STRIPE : 255;
+	out->r = rgb[0] * shade / 255;
+	out->g = rgb[1] * shade / 255;
+	out->b = rgb[2] * shade / 255;
 }
 
-//! Returns a texture the caller destroys with ImageRenderer::destroyTexture(),
+//! Returns a texture of texturewidth x screenheight, to be stretched over the
+//! canvas, which the caller destroys with ImageRenderer::destroyTexture(),
 //! or NULL if there was no frame to show.
-static void * CreateGameBackground(int screenwidth, int screenheight)
+static void * CreateGameBackground(int screenwidth, int screenheight, int texturewidth)
 {
 	EmulatorVideoDriver * emu = platform->getVideo()->getEmulatorVideo();
 	FrameSnapshotInfo info;
@@ -492,7 +500,7 @@ static void * CreateGameBackground(int screenwidth, int screenheight)
 	}
 
 	ImageRenderer * images = platform->getVideo()->getImageRenderer();
-	void * texture = images->createTexture(screenwidth, screenheight);
+	void * texture = images->createTexture(texturewidth, screenheight);
 
 	if(texture)
 	{
@@ -502,7 +510,8 @@ static void * CreateGameBackground(int screenwidth, int screenheight)
 		src.x = info.x; src.y = info.y; src.w = info.w; src.h = info.h;
 		src.rowIndex[0] = src.rowIndex[1] = -1;
 		src.victim = 0;
-		images->fillTexture(texture, screenwidth, screenheight, BackgroundPixel, &src);
+		src.unitsPerTexel = (float) screenwidth / texturewidth;
+		images->fillTexture(texture, texturewidth, screenheight, BackgroundPixel, &src);
 	}
 
 	emu->releaseSnapshot();
@@ -686,15 +695,26 @@ void HomeMenu ()
 	// The last emulated frame, if there was one; otherwise a plain backdrop
 	// (renderMenu() clears the EFB every frame, so there is nothing on screen
 	// to show through)
-	void * backgroundTexture = CreateGameBackground(screenwidth, screenheight);
+	// No wider than the pixels it covers: on a 16:9 Wii the 856 wide canvas
+	// is only 642 pixels across, and the menu heap is small
+	int backgroundWidth = ((int) ceilf(screenwidth * video->getView().scaleX) + 3) & ~3;
+	if(backgroundWidth > screenwidth)
+		backgroundWidth = screenwidth;
+	void * backgroundTexture = CreateGameBackground(screenwidth, screenheight, backgroundWidth);
 	GuiImage * screenImg;
 
 	if(backgroundTexture)
-		screenImg = new GuiImage((uint8_t *) backgroundTexture, screenwidth, screenheight);
+	{
+		screenImg = new GuiImage((uint8_t *) backgroundTexture, backgroundWidth, screenheight);
+		// scaled about its centre, so centre it
+		screenImg->setPosition((screenwidth - backgroundWidth) / 2, 0);
+		screenImg->setScaleX((float) screenwidth / backgroundWidth);
+	}
 	else
+	{
 		screenImg = new GuiImage(screenwidth, screenheight, (PixelColor){50, 50, 50, 255});
-
-	screenImg->setStripe(30);
+		screenImg->setStripe(BACKGROUND_STRIPE);
+	}
 
 	GuiTrigger trigA;
 	trigA.setPrimaryTrigger();

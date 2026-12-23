@@ -55,6 +55,8 @@ class OgcEmulatorVideo : public EmulatorVideoDriver
 		void loadScanlineTexture();
 		void setCanvasProjection();
 		void recalculateScaling();
+		//! Converts a rect in the picture's units (the whole frame buffer) to the menu's canvas
+		void toMenuCanvas(float* x, float* y, float* w, float* h) const;
 		void ensureRect();
 		//! Whether `mode` can show scanlines. The one asked about the emulator's
 		//! mode (getCapabilities) is the one it will be in, which the menu's own is not.

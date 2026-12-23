@@ -100,7 +100,9 @@ GuiPopover::Anchor ControllerConfigView::anchorFor(Pick which)
 	GuiCard * b = which == Pick::EMULATED ? emulatedButton : (which == Pick::PRESET ? presetButton : nullptr);
 	// A preset previews on the rows and the drawing behind it, so its popover keeps to the left (the two left-hand
 	// rows and the sticks), leaving the right-hand rows, the D-pad and the face buttons in view
-	return b ? GuiPopover::Anchor(*b, which == Pick::PRESET ? GuiPopover::Anchor::LEFT_MARGIN : GuiPopover::Anchor::AUTO) : GuiPopover::Anchor();
+	// on a wider screen the header buttons sit beyond the content, so the margin would leave the panel short of its button
+	const bool atMargin = which == Pick::PRESET && platform->getVideo()->getScreenWidth() <= 640;
+	return b ? GuiPopover::Anchor(*b, atMargin ? GuiPopover::Anchor::LEFT_MARGIN : GuiPopover::Anchor::AUTO) : GuiPopover::Anchor();
 }
 
 GuiPopover::Anchor ControllerConfigView::anchorForRow(int binding)
@@ -668,7 +670,7 @@ void TargetChooserView::selectCategory()
 }
 
 TargetChooserView::TargetChooserView(const char * controlName, int player, int control, const BindingTarget& now, const BindingTarget& defaultTarget, const GuiPopover::Anchor& anchor) :
-	GuiPopover(anchor, MenuPopover_Insets()),
+	GuiPopover(anchor, MenuPopover_Insets(anchor)),
 	current(now), picked(), shown(0), done(false), hintText("Move over a kind to see its choices"),
 	listen(false), listenKind(TARGET::KEY), kinds(0), keyTab(0), keyTabs(0), keyCaps(0), keyPanel(-1), panelWidth(380), panelHeight(0)
 {

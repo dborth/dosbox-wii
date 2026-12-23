@@ -13,9 +13,14 @@
 #include "menuicon.h"
 #include <algorithm>
 
-GuiPopover::Insets MenuPopover_Insets()
+GuiPopover::Insets MenuPopover_Insets(const GuiPopover::Anchor& anchor)
 {
-	GuiPopover::Insets i = { MENU_BAR_TOP_H, MENU_BAR_BOTTOM_H, MENU_PAGE_MARGIN };
+	// "Against the margin" means the edge of the page's content, which is laid out for 640 and centred on a
+	// wider screen
+	int side = MENU_PAGE_MARGIN;
+	if(anchor.valid && (anchor.edge == GuiPopover::Anchor::LEFT_MARGIN || anchor.edge == GuiPopover::Anchor::RIGHT_MARGIN))
+		side += (platform->getVideo()->getScreenWidth() - 640) / 2;
+	GuiPopover::Insets i = { MENU_BAR_TOP_H, MENU_BAR_BOTTOM_H, side };
 	return i;
 }
 
@@ -126,7 +131,7 @@ void PickerView::refreshCaption()
 }
 
 PickerView::PickerView(const char * title, const std::vector<PickerItem>& itemList, const GuiPopover::Anchor& anchor) :
-	GuiPopover(anchor, MenuPopover_Insets()),
+	GuiPopover(anchor, MenuPopover_Insets(anchor)),
 	items(itemList), picked(-1), done(false), focus(0), inUse(0), panelWidth(kPopoverW), panelHeight(0), rowHeight(0)
 {
 	int current = 0;

@@ -178,13 +178,12 @@ void WutEmulatorVideo::recalculatePlacement()
 	}
 
 	const TargetPlacement& tv = placement[static_cast<int>(OutputTarget::TV)];
-	const float toCanvasX = (float)videoDriver->getScreenWidth()  / (float)videoDriver->getTargetWidth(OutputTarget::TV);
-	const float toCanvasY = (float)videoDriver->getScreenHeight() / (float)videoDriver->getTargetHeight(OutputTarget::TV);
+	const ViewTransform& view = videoDriver->getTargetView(OutputTarget::TV);
 
-	canvasX = tv.x * toCanvasX;
-	canvasY = tv.y * toCanvasY;
-	canvasW = tv.w * toCanvasX;
-	canvasH = tv.h * toCanvasY;
+	canvasX = (tv.x - view.x) / view.scaleX;
+	canvasY = (tv.y - view.y) / view.scaleY;
+	canvasW = tv.w / view.scaleX;
+	canvasH = tv.h / view.scaleY;
 
 	placementDirty = false;
 }
@@ -192,9 +191,9 @@ void WutEmulatorVideo::recalculatePlacement()
 /****************************************************************************
  * mapPointerToUnit
  *
- * The pointer is reported in UI-canvas coordinates, which span the whole
- * screen on every output, so they are a fraction of the target the pointer
- * is on. That is mapped through that target's own placement.
+ * The pointer is reported in UI-canvas coordinates. The canvas's place on the
+ * target the pointer is on gives a target position, which is mapped through
+ * that target's own game placement.
  ***************************************************************************/
 bool WutEmulatorVideo::mapPointerToUnit(float canvasXPos, float canvasYPos, bool onGamePad, float* u, float* v)
 {
@@ -209,8 +208,9 @@ bool WutEmulatorVideo::mapPointerToUnit(float canvasXPos, float canvasYPos, bool
 	if (p.w <= 0.0f || p.h <= 0.0f) // no frame yet
 		return false;
 
-	const float px = (canvasXPos / (float)videoDriver->getScreenWidth())  * (float)videoDriver->getTargetWidth(target);
-	const float py = (canvasYPos / (float)videoDriver->getScreenHeight()) * (float)videoDriver->getTargetHeight(target);
+	const ViewTransform& view = videoDriver->getTargetView(target);
+	const float px = view.x + canvasXPos * view.scaleX;
+	const float py = view.y + canvasYPos * view.scaleY;
 
 	const float fx = (px - p.x) / p.w;
 	const float fy = (py - p.y) / p.h;

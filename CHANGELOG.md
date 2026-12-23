@@ -3,6 +3,7 @@
 All notable changes to DOSBox Wii are recorded here, newest first. For the current features and setup instructions, see [README.md](README.md).
 
 ## Unreleased
+* **True widescreen menus.** On a 16:9 screen the menu uses the full width instead of being stretched from 4:3, and text, shapes and icons keep their proportions. The game picture and its settings are unchanged
 * **Native touch support (Wii U).** The GamePad's touch screen is now real touch input, shared with the other libgui ports (the input layer is synced from libgui). A tap clicks when the finger lifts, and a swipe never clicks what it started on. The menu's settings and game lists scroll by dragging in the list or on the scrollbar, and a flick keeps them coasting. Taps give a light pulse on the GamePad only, and dragging gives none. The menu draws no cursor under a finger
 * Fix (Wii U): touching the GamePad in a game no longer presses the joystick's first button. DOS now reads the buttons each device holds, not the channel's merged buttons, which carry a tap's click for the menu
 * The GamePad trackpad in DOS follows the same tap and drag as the menu. A touch that began in the menu is not a click in the game, and a tap held longer than a quarter of a second is not a click

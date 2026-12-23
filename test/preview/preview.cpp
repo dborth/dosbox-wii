@@ -1,6 +1,6 @@
 // Renders the menu screens to PNG on a host. usage: preview <out dir> [scale]
-// Each PNG is the 640x480 canvas with the 5% overscan frame drawn in red; <name>_wide.png is the same frame
-// stretched to 16:9 the way a widescreen TV shows it.
+// Each PNG is the canvas with the 5% overscan frame drawn in red. The canvas is 640x480, or 856x480 as on a 16:9
+// screen when the third argument says so (the Makefile renders both, into out/ and out/wide/).
 #include "libgui/Gui.h"
 #include "widgets/GuiWidgets.h"
 #include "hostgfx.h"
@@ -23,6 +23,7 @@
 #include <string>
 
 static std::string outDir = "out";
+static int canvasW = 640;	// 856 for a 16:9 screen
 
 // Starts every player from a preset (the sample scenes show one player at a time but share one look)
 static void ApplyAll(int preset)
@@ -39,7 +40,7 @@ struct Screen
 	GuiWindow root;
 	MenuBarShape top, bottom;
 	GuiWindow page;
-	Screen() : root(640, 480), top(MenuBarShape::TOP), bottom(MenuBarShape::BOTTOM), page(640, 480)
+	Screen() : root(canvasW, 480), top(MenuBarShape::TOP), bottom(MenuBarShape::BOTTOM), page(canvasW, 480)
 	{
 		root.append(&top);
 		root.append(&bottom);
@@ -58,7 +59,10 @@ static CardGeometry MeasureCard()
 	int w = 0, h = 0;
 	const std::vector<uint8_t>& px = HostPixels(w, h);
 	CardGeometry g = { -1, -1, -1 };
-	const int x = (int)(w * 0.075f);
+	// the card is 640 screen wide art, centred on a wider canvas
+	const float perUnit = (float)w / canvasW;
+	const float left = (canvasW - 640) / 2.0f;
+	const int x = (int)((left + 48.0f) * perUnit);
 	for(int y = (int)(h * 0.19f); y < h; y++)
 	{
 		const uint8_t * p = &px[((size_t)y * w + x) * 4];
@@ -70,7 +74,7 @@ static CardGeometry MeasureCard()
 		}
 	}
 	for(int y = g.top + 4; g.top >= 0 && y < g.bottom && g.railY < 0; y++)
-		for(int xx = (int)(w * 0.095f); xx < (int)(w * 0.115f); xx++)
+		for(int xx = (int)((left + 60.8f) * perUnit); xx < (int)((left + 73.6f) * perUnit); xx++)
 		{
 			const uint8_t * p = &px[((size_t)y * w + xx) * 4];
 			if(p[0] + p[1] + p[2] < 600)
@@ -93,10 +97,9 @@ static void snap(const char * name, GuiWindow& root, int downs = 0, int rights =
 	for(int i = 0; i < 2; i++)
 		root.update(nullptr);
 	HostClear(0, 0, 0);
-	HostPaintGame(640, 480);
+	HostPaintGame(canvasW, 480);
 	root.draw();
-	HostSavePng((outDir + "/" + name + ".png").c_str(), false, true);
-	HostSavePng((outDir + "/" + name + "_wide.png").c_str(), true, false);
+	HostSavePng((outDir + "/" + name + ".png").c_str(), true);
 	printf("wrote %s\n", name);
 }
 
@@ -218,8 +221,9 @@ struct SceneSettings : HomeSettings
 int main(int argc, char ** argv)
 {
 	if(argc > 1) outDir = argv[1];
+	if(argc > 3) canvasW = atoi(argv[3]);
 	const float scale = argc > 2 ? (float)atof(argv[2]) : 2.0f;
-	HostInit(640, 480, scale);
+	HostInit(canvasW, 480, scale);
 	SampleControls_Use();
 
 	// the setup screen as the model shows it for a given set of controllers
@@ -478,7 +482,7 @@ int main(int argc, char ** argv)
 		for(int u = 0; u < 3; u++)
 			s.root.update(nullptr);
 		TargetChooserView view("A Button", 0, choosers[i].control, choosers[i].now, BindingTarget(TARGET::KEY, 4), config.anchorForRow(choosers[i].control));
-		GuiWindow popWindow(640, 480);
+		GuiWindow popWindow(canvasW, 480);
 		popWindow.append(&view);
 		s.root.append(&popWindow);
 		s.page.setState(STATE::DISABLED);
@@ -535,7 +539,7 @@ int main(int argc, char ** argv)
 			PickerView picker(title, items, config.anchorFor(which));
 			if(sc.kind == PRESET)
 				picker.onFocusChange([&](int k){ const int pr = k >= 0 && (size_t)k < index.size() ? index[(size_t)k] : -1; config.setPreview(pr < 0 ? Controls().currentPreset(0) : pr); });
-			GuiWindow popWindow(640, 480);
+			GuiWindow popWindow(canvasW, 480);
 			popWindow.append(&picker);
 			s.root.append(&popWindow);
 			s.page.setState(STATE::DISABLED);		// what the app does: the screen under a popover is dimmed and takes no input
@@ -989,13 +993,13 @@ int main(int argc, char ** argv)
 		};
 		for(const Kind& k : kinds)
 		{
-			GuiWindow root(640, 480);
+			GuiWindow root(canvasW, 480);
 			GuiShape arrow(W, H);
 			arrow.setArrow(k.shape, PixelColor{ 220, 0, 0, 255 }, PixelColor{ 0, 0, 220, 255 });
 			arrow.setPosition(X, Y);
 			root.append(&arrow);
 			int w = 0, h = 0;
-			auto at = [&](int dx, int dy) { const std::vector<uint8_t>& px = HostPixels(w, h); return &px[((size_t)((Y + dy) * h / 480) * w + (size_t)((X + dx) * w / 640)) * 4]; };
+			auto at = [&](int dx, int dy) { const std::vector<uint8_t>& px = HostPixels(w, h); return &px[((size_t)((Y + dy) * h / 480) * w + (size_t)((X + dx) * w / canvasW)) * 4]; };
 			HostClear(0, 0, 0);
 			root.draw();
 			const uint8_t * in = at(k.insideX, k.insideY);
@@ -1012,12 +1016,12 @@ int main(int argc, char ** argv)
 	// ---- line icons: the close X crosses the middle and leaves the corners empty, and takes a new colour
 	{
 		const int S = 24, X = 100, Y = 100;
-		GuiWindow root(640, 480);
+		GuiWindow root(canvasW, 480);
 		MenuIcon icon(MENU_ICON_CLOSE, S, PixelColor{ 220, 0, 0, 255 });
 		icon.setPosition(X, Y);
 		root.append(&icon);
 		int w = 0, h = 0;
-		auto at = [&](int dx, int dy) { const std::vector<uint8_t>& px = HostPixels(w, h); return &px[((size_t)((Y + dy) * h / 480) * w + (size_t)((X + dx) * w / 640)) * 4]; };
+		auto at = [&](int dx, int dy) { const std::vector<uint8_t>& px = HostPixels(w, h); return &px[((size_t)((Y + dy) * h / 480) * w + (size_t)((X + dx) * w / canvasW)) * 4]; };
 		HostClear(0, 0, 0);
 		root.draw();
 		EXPECT(at(S / 2, S / 2)[0] > 150);					// the strokes cross in the middle
