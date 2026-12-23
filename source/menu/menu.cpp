@@ -706,8 +706,6 @@ void HomeMenu ()
 	if(backgroundTexture)
 	{
 		screenImg = new GuiImage((uint8_t *) backgroundTexture, backgroundWidth, screenheight);
-		// scaled about its centre, so centre it
-		screenImg->setPosition((screenwidth - backgroundWidth) / 2, 0);
 		screenImg->setScaleX((float) screenwidth / backgroundWidth);
 	}
 	else
