@@ -64,6 +64,8 @@ static const char * GetDisplayText(const char * t)
 	expanded[n] = '\0';
 
 	size_t start = (n > MAX_KEYBOARD_DISPLAY) ? n - MAX_KEYBOARD_DISPLAY : 0;
+	while((expanded[start] & 0xC0) == 0x80) // don't start partway through a UTF-8 character
+		start++;
 	strncpy(tmptxt, &expanded[start], MAX_KEYBOARD_DISPLAY);
 	tmptxt[MAX_KEYBOARD_DISPLAY] = '\0';
 	return &tmptxt[0];
@@ -299,7 +301,9 @@ void GuiKeyboard::update(InputController * c)
 		size_t len = strlen(kbtextstr);
 		if(len > 0)
 		{
-			kbtextstr[len-1] = '\0';
+			// remove the whole last character, which may be several bytes (UTF-8)
+			do len--; while(len > 0 && (kbtextstr[len] & 0xC0) == 0x80);
+			kbtextstr[len] = '\0';
 			kbText->setText(GetDisplayText(kbtextstr));
 		}
 		keyBack->setState(STATE::SELECTED, c->getChannel());
