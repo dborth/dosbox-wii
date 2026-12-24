@@ -101,7 +101,7 @@ GuiPopover::Anchor ControllerConfigView::anchorFor(Pick which)
 	// A preset previews on the rows and the drawing behind it, so its popover keeps to the left (the two left-hand
 	// rows and the sticks), leaving the right-hand rows, the D-pad and the face buttons in view
 	// on a wider screen the header buttons sit beyond the content, so the margin would leave the panel short of its button
-	const bool atMargin = which == Pick::PRESET && platform->getVideo()->getScreenWidth() <= 640;
+	const bool atMargin = which == Pick::PRESET && MenuExtraW() == 0;
 	return b ? GuiPopover::Anchor(*b, atMargin ? GuiPopover::Anchor::LEFT_MARGIN : GuiPopover::Anchor::AUTO) : GuiPopover::Anchor();
 }
 
@@ -321,13 +321,13 @@ ControllerConfigView::ControllerConfigView(int player, PadType show) :
 	}
 
 	const int pl = playerSlot;
-	GuiCard& emulatedBtn = PickerChip(ui, 168, "IN DOS",
+	GuiCard& emulatedBtn = PickerChip(ui, 168 + MenuExtraW() / 6, "IN DOS",
 		[](UiText& t){ ControlsModel& m = Controls(); t.set(m.emulatedModes()[(size_t)m.currentEmulated()].name.c_str()); }, false);
 	emulatedBtn.onClick([this]{ pickRequest = Pick::EMULATED; });
 	emulatedBtn.onFocus([this]{ status = "A chooses what DOS sees: a joystick, two, or none (the whole game)"; });
 	if(!empty)
 	{
-		GuiCard& presetBtn = PickerChip(ui, 172, "PRESET",
+		GuiCard& presetBtn = PickerChip(ui, 172 + MenuExtraW() / 6, "PRESET",
 			[pl](UiText& t){ ControlsModel& m = Controls(); t.set(m.presets()[(size_t)m.currentPreset(pl)].name.c_str()); }, false);
 		presetBtn.onClick([this]{ pickRequest = Pick::PRESET; });
 		presetBtn.onFocus([this]{ status = "A chooses a preset for this player's buttons"; });
@@ -340,7 +340,7 @@ ControllerConfigView::ControllerConfigView(int player, PadType show) :
 	if(empty)
 	{
 		// nothing to set up yet: say so, and what to do
-		GuiLayout& message = ui.column().size(MENU_PAGE_CONTENT_W, 220).gap(6).align(LAYOUT_ALIGN::CENTRE).justifyContent(LAYOUT_JUSTIFY::CENTRE)
+		GuiLayout& message = ui.column().size(MenuPage_ContentW(), 220).gap(6).align(LAYOUT_ALIGN::CENTRE).justifyContent(LAYOUT_JUSTIFY::CENTRE)
 			.add(ui.label("No controller connected").fontSize(UI_FONT_HEADING))
 			.add(ui.label("Press a button on a Wiimote, Classic, GameCube or Wii U controller.").fontSize(UI_FONT_SMALL).muted())
 			.add(ui.label("The keyboard and mouse keep working.").fontSize(UI_FONT_SMALL).muted());
@@ -354,7 +354,10 @@ ControllerConfigView::ControllerConfigView(int player, PadType show) :
 		view->setLabelFilter([](int){ return false; });
 		// lit while held, so pressing a button on the controller shows which control it is
 		view->setLit([pl](int id){ return id > 0 && id < CTL_CAPTURE && (Controls().held(pl) & (uint32_t)id) != 0; });
-		const int sideW = 168;
+		// a wider screen gives the rows more room for their text, and more air between them and the drawing
+		const int contentW = MenuPage_ContentW();
+		const int sideW = 168 + MenuExtraW() / 6;
+		const int stageGap = 4 + MenuExtraW() / 8;
 		// Two or more devices on the channel (a Wiimote and a GameCube pad): a rail of their icons down the left, the
 		// one drawn lit, A on another draws that one. It takes room from the left rows only where the drawing leaves none.
 		const bool rail = deviceList.size() > 1;
@@ -363,10 +366,10 @@ ControllerConfigView::ControllerConfigView(int player, PadType show) :
 		if(rail)
 		{
 			const int drawW = (int)(profile.layout->width * profile.scale);
-			const int over = railW + 4 + 2 * sideW + 8 + drawW - MENU_PAGE_CONTENT_W;
+			const int over = railW + 4 + 2 * sideW + 2 * stageGap + drawW - contentW;
 			leftW = std::max(110, sideW - std::max(0, over));
 		}
-		const int groupSectionW = (MENU_PAGE_CONTENT_W - 12) / 3;
+		const int groupSectionW = (contentW - 12) / 3;
 
 		GuiLayout& left = ui.column().gap(1).align(LAYOUT_ALIGN::END);
 		for(size_t i = 0; i < profile.left.size(); i++)
@@ -426,15 +429,15 @@ ControllerConfigView::ControllerConfigView(int player, PadType show) :
 		const bool hasGroups = !profile.groups.empty();
 		const int stageH = hasGroups ? kContentH - kGroupsH - 6 : kContentH;
 		const int railSlotW = rail ? railW + 4 : 0;
-		f.content->gap(4).size(MENU_PAGE_CONTENT_W, kContentH);
-		GuiLayout& top = ui.row().size(MENU_PAGE_CONTENT_W, stageH).gap(4).align(LAYOUT_ALIGN::CENTRE);
+		f.content->gap(4).size(contentW, kContentH);
+		GuiLayout& top = ui.row().size(contentW, stageH).gap(4).align(LAYOUT_ALIGN::CENTRE);
 		if(railColumn)
 			top.add(*railColumn, GuiItem().alignStart());
-		GuiLayout& stage = ui.row().size(MENU_PAGE_CONTENT_W - railSlotW, stageH).gap(4).align(LAYOUT_ALIGN::CENTRE).justifyContent(LAYOUT_JUSTIFY::CENTRE);
+		GuiLayout& stage = ui.row().size(contentW - railSlotW, stageH).gap(stageGap).align(LAYOUT_ALIGN::CENTRE).justifyContent(LAYOUT_JUSTIFY::CENTRE);
 		top.add(stage.add(left).add(*view).add(right));
 		f.content->add(top);
 		if(hasGroups)
-			f.content->add(groups.size(MENU_PAGE_CONTENT_W, kGroupsH));
+			f.content->add(groups.size(contentW, kGroupsH));
 	}
 
 	// Footer: Back. (Saving what the controls do is the Games screen's Save: the whole game, controls included.)
@@ -670,7 +673,7 @@ void TargetChooserView::selectCategory()
 }
 
 TargetChooserView::TargetChooserView(const char * controlName, int player, int control, const BindingTarget& now, const BindingTarget& defaultTarget, const GuiPopover::Anchor& anchor) :
-	GuiPopover(anchor, MenuPopover_Insets(anchor)),
+	GuiPopover(anchor, MenuPopover_Insets()),
 	current(now), picked(), shown(0), done(false), hintText("Move over a kind to see its choices"),
 	listen(false), listenKind(TARGET::KEY), kinds(0), keyTab(0), keyTabs(0), keyCaps(0), keyPanel(-1), panelWidth(404), panelHeight(0)
 {

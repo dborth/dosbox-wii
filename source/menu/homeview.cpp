@@ -14,8 +14,8 @@
 
 namespace {
 
+// Widths are for 4:3; a wider screen adds to them (see LeftExtra / RightExtra)
 // The tiles under the controllers: three across, as short as they can be, to leave the controllers their room
-const int TILE_W = 82;
 const int TILE_H = 52;
 const int TILE_GAP = 9;
 const int COLUMN_GAP = 12;
@@ -23,6 +23,7 @@ const int COLUMN_GAP = 12;
 const int GAME_CARD_H = 56;
 const int GAME_TILE = 40;
 const int GAME_TEXT_W = 262;
+const int QUICK_W = 256;
 const int BODY_GAP = 8;
 const int QUICK_ROW_H = 50;
 // The controllers card: its inner width, a player's slot, and the row of shared devices under the players
@@ -38,6 +39,11 @@ const int DEVICE_ROW_H_CHARGE = 32;	// the row when a GamePad is there: its batt
 
 const PixelColor Dark() { return MenuPaletteCurrent().text; }
 const PixelColor Light() { return MenuChromeText(); }
+
+// The width a wider screen adds, shared by the two columns of the body
+int LeftExtra() { return MenuExtraW() / 2; }
+int RightExtra() { return MenuExtraW() - LeftExtra(); }
+int RightW() { return 264 + RightExtra(); }
 
 } // namespace
 
@@ -85,10 +91,11 @@ GuiCard& HomeView::pill(const char * text, int icon, int w, int h, int font, UiC
 GuiCard& HomeView::tile(const char * title, int icon, Action action, const char * hintText)
 {
 	const std::string h = hintText;
-	GuiCard& c = ui.card().size(TILE_W, TILE_H).style(MenuTileStyle()).corners(GuiCorners(12.0f)).pad(4, 4)
+	const int tileW = (RightW() - 2 * TILE_GAP) / 3;
+	GuiCard& c = ui.card().size(tileW, TILE_H).style(MenuTileStyle()).corners(GuiCorners(12.0f)).pad(4, 4)
 		.onClick([this, action]{ pending = action; actionPlayer = -1; })
 		.onFocus([this, h]{ hint = h; });
-	GuiLayout& col = ui.column().gap(2).align(LAYOUT_ALIGN::CENTRE).size(TILE_W - 8, TILE_H - 8);
+	GuiLayout& col = ui.column().gap(2).align(LAYOUT_ALIGN::CENTRE).size(tileW - 8, TILE_H - 8);
 	col.add(ui.make<MenuIcon>(icon, 24, Dark()));
 	col.add(ui.label(title).fontSize(14));
 	c.add(col, GuiItem().at(LAYOUT_ALIGN::CENTRE, LAYOUT_ALIGN::CENTRE));
@@ -104,7 +111,7 @@ GuiLayout& HomeView::stepper(std::function<void(UiText&)> value, std::function<v
 	GuiTextButton& more = ui.button("+").size(30, 30).fontSize(22).textNudge(STEPPER_PLUS_NUDGE).style(MenuStepperStyle())
 		.onClick([step]{ step(true); }).onFocus([this, h]{ hint = h; });
 	// the label does not reserve more room when its text grows, so it sits in a box of its own
-	GuiLayout& valueBox = ui.row().size(50, 30).align(LAYOUT_ALIGN::CENTRE).justifyContent(LAYOUT_JUSTIFY::CENTRE)
+	GuiLayout& valueBox = ui.row().size(50 + LeftExtra() / 6, 30).align(LAYOUT_ALIGN::CENTRE).justifyContent(LAYOUT_JUSTIFY::CENTRE)
 		.add(ui.label().fontSize(UI_FONT_HEADING).bind(value));
 	return ui.row().gap(2).align(LAYOUT_ALIGN::CENTRE).add(less).add(valueBox).add(more);
 }
@@ -135,7 +142,7 @@ void HomeView::quickRow(GuiLayout& column, int icon, const char * labelText, std
 	GuiLayout& text = ui.column().gap(4).align(LAYOUT_ALIGN::START);
 	text.add(ui.label(labelText).fontSize(UI_FONT_HEADING - 4));
 	text.add(ui.label().fontSize(12).muted().bind(note));
-	column.add(ui.row().size(256, QUICK_ROW_H).gap(8).align(LAYOUT_ALIGN::CENTRE)
+	column.add(ui.row().size(QUICK_W + LeftExtra(), QUICK_ROW_H).gap(8).align(LAYOUT_ALIGN::CENTRE)
 		.add(ui.make<MenuIcon>(icon, 24, Dark())).add(text).addSpace().add(control));
 }
 
@@ -158,6 +165,8 @@ static int BatterySegments(int percent)
 // A player's slot opens that player's setup; the devices are only shown.
 GuiLayout& HomeView::playersStrip()
 {
+	const int innerW = CONTROLLERS_INNER_W + RightExtra();
+	const int slotW = PLAYER_SLOT_W + RightExtra() / 8;
 	struct Slot {
 		GuiImage * icon = nullptr; GuiShape * ring = nullptr; BatteryShapes battery;
 		GuiLabel * label = nullptr; GuiCard * card = nullptr; int key = -1;
@@ -202,12 +211,12 @@ GuiLayout& HomeView::playersStrip()
 	};
 
 	// each player: the device, its battery and P1..P4, in a slot tall enough for the tallest device (the Wiimote's 40)
-	GuiLayout& players = ui.row().size(CONTROLLERS_INNER_W, PLAYER_SLOT_H).align(LAYOUT_ALIGN::CENTRE).justifyContent(LAYOUT_JUSTIFY::SPACE_BETWEEN);
+	GuiLayout& players = ui.row().size(innerW, PLAYER_SLOT_H).align(LAYOUT_ALIGN::CENTRE).justifyContent(LAYOUT_JUSTIFY::SPACE_BETWEEN);
 	for(int i = 0; i < 4; i++)
 	{
 		Slot& s = ui.own<Slot>();
 		const std::string h = "Set up this player's buttons";
-		s.card = &ui.card().size(PLAYER_SLOT_W, PLAYER_SLOT_H).style(MenuRowHighlightStyle()).corners(GuiCorners(8.0f)).pad(0, 0)
+		s.card = &ui.card().size(slotW, PLAYER_SLOT_H).style(MenuRowHighlightStyle()).corners(GuiCorners(8.0f)).pad(0, 0)
 			.onClick([this, i]{ pending = Action::CONTROLLERS; actionPlayer = i; })
 			.onFocus([this, h]{ hint = h; });
 
@@ -215,13 +224,13 @@ GuiLayout& HomeView::playersStrip()
 		s.ring = &ui.make<GuiShape>(10, 14);
 		s.ring->setShape(SHAPE::ELLIPSE);
 		s.ring->setPaint(GuiPaint().stroke(1.5f, pal.outlineStrong));
-		GuiLayout& iconBox = ui.overlay().size(PLAYER_SLOT_W, 40);
+		GuiLayout& iconBox = ui.overlay().size(slotW, 40);
 		iconBox.add(*s.icon, GuiItem().at(LAYOUT_ALIGN::CENTRE, LAYOUT_ALIGN::CENTRE));
 		iconBox.add(*s.ring, GuiItem().at(LAYOUT_ALIGN::CENTRE, LAYOUT_ALIGN::CENTRE));
 
 		GuiLayout& battery = makeBattery(s.battery);
 		s.label = &ui.label(GuiFormat("P%d", i + 1).c_str()).fontSize(13);
-		GuiLayout& col = ui.column().gap(3).align(LAYOUT_ALIGN::CENTRE).size(PLAYER_SLOT_W, PLAYER_SLOT_H).pad(0, PLAYER_SLOT_PAD).add(iconBox).add(battery).add(*s.label);
+		GuiLayout& col = ui.column().gap(3).align(LAYOUT_ALIGN::CENTRE).size(slotW, PLAYER_SLOT_H).pad(0, PLAYER_SLOT_PAD).add(iconBox).add(battery).add(*s.label);
 		s.card->add(col, GuiItem().at(LAYOUT_ALIGN::CENTRE, LAYOUT_ALIGN::CENTRE));
 		players.add(*s.card);
 		playerCards[i] = s.card;
@@ -246,10 +255,10 @@ GuiLayout& HomeView::playersStrip()
 
 	// the shared devices, dimmed until one is attached: the GamePad with its charge (only where there is one), the
 	// keyboard and the mouse
-	GuiShape& rule = ui.make<GuiShape>(CONTROLLERS_INNER_W, 1);
+	GuiShape& rule = ui.make<GuiShape>(innerW, 1);
 	rule.setPaint(GuiPaint().color(pal.outline));
 	const bool hasPad = Controls().devices().gamepadPresent;
-	GuiLayout& devices = ui.row().size(CONTROLLERS_INNER_W, hasPad ? DEVICE_ROW_H_CHARGE : DEVICE_ROW_H).gap(18).align(LAYOUT_ALIGN::CENTRE).justifyContent(LAYOUT_JUSTIFY::CENTRE);
+	GuiLayout& devices = ui.row().size(innerW, hasPad ? DEVICE_ROW_H_CHARGE : DEVICE_ROW_H).gap(18).align(LAYOUT_ALIGN::CENTRE).justifyContent(LAYOUT_JUSTIFY::CENTRE);
 	GuiImage * padImage = nullptr;
 	BatteryShapes * padBattery = nullptr;
 	if(hasPad)
@@ -293,7 +302,7 @@ GuiLayout& HomeView::playersStrip()
 		}
 	});
 
-	return ui.column().size(CONTROLLERS_INNER_W, 0).gap(5).align(LAYOUT_ALIGN::CENTRE).add(players).add(rule).add(devices);
+	return ui.column().size(innerW, 0).gap(5).align(LAYOUT_ALIGN::CENTRE).add(players).add(rule).add(devices);
 }
 
 // ---- the screen
@@ -315,7 +324,7 @@ HomeView::HomeView(HomeSettings& s, const char * version) :
 	rule.setPaint(GuiPaint().color(MenuRGBA(255, 255, 255, 80)));
 	GuiLabel& program = ui.label().fontSize(UI_FONT_HEADING - 2).textColor(MenuChromeText())
 		.bind([](UiText& t){ const std::string p = Controls().runningProgram(); t.set(p.empty() ? "DOS prompt" : p.c_str()); });
-	program.setMaxWidth(150);
+	program.setMaxWidth(150 + MenuExtraW());
 	GuiLabel& headerGame = ui.label().fontSize(13).textColor(MenuChromeTextMuted())
 		.bind([this](UiText& t){
 			const std::string game = settings.gameName();
@@ -324,43 +333,47 @@ HomeView::HomeView(HomeSettings& s, const char * version) :
 			else
 				t.format("Game: %s", game.c_str());
 		});
-	headerGame.setMaxWidth(150);
+	headerGame.setMaxWidth(150 + MenuExtraW());
 	GuiLayout& running = ui.column().gap(4).align(LAYOUT_ALIGN::START).add(program).add(headerGame);
 	resumeCard = &pill("Resume", MENU_ICON_PLAY, 118, 40, 20, [this]{ pending = Action::RESUME; }, [this]{ hint = "Go back to the game"; });
 	GuiLayout& header = ui.row().size(sw, MENU_BAR_TOP_H).pad(MENU_PAGE_MARGIN, 0).gap(10).align(LAYOUT_ALIGN::CENTRE)
 		.add(logo).add(versionBox).add(rule).add(running).addSpace().add(*resumeCard);
 
 	// body, left: quick settings, one card
-	GuiLayout& quick = ui.column().size(256, 0).gap(0);
+	const int quickW = QUICK_W + LeftExtra();
+	GuiLayout& quick = ui.column().size(quickW, 0).gap(0);
 	HomeSettings * hs = &settings;
 	quickRow(quick, MENU_ICON_GAUGE, "Speed", [hs](UiText& t){ t.set(hs->speedNote().c_str()); },
 		stepper([hs](UiText& t){ t.set(hs->speed().c_str()); }, [hs](bool up){ hs->stepSpeed(up); }, "- slows DOS down, + speeds it up (CPU cycles)"));
-	quick.add(MenuPopover_Divider(ui, 256));
+	quick.add(MenuPopover_Divider(ui, quickW));
 	quickRow(quick, MENU_ICON_FRAMES, "Frameskip", [](UiText& t){ t.set("Skips frames"); },
 		stepper([hs](UiText& t){ t.set(hs->frameskip().c_str()); }, [hs](bool up){ hs->stepFrameskip(up); }, "More skipped frames runs heavy games faster, but choppier"));
-	quick.add(MenuPopover_Divider(ui, 256));
+	quick.add(MenuPopover_Divider(ui, quickW));
+	// the two-way choices: a wide screen has room to fit each button to its word
+	const bool roomy = MenuExtraW() >= 128;
 	quickRow(quick, MENU_ICON_ASPECT, "Aspect", [](UiText& t){ t.set("Pixel shape"); },
-		choice("Original", "Uncorrected", [hs]{ return hs->aspectOriginal(); }, [hs](bool o){ hs->setAspectOriginal(o); }, "Original is the shape the monitor gave it, 4:3 for most games. Uncorrected makes every pixel square, so 320x200 looks wider", 62, 78));
-	quick.add(MenuPopover_Divider(ui, 256));
+		choice("Original", "Uncorrected", [hs]{ return hs->aspectOriginal(); }, [hs](bool o){ hs->setAspectOriginal(o); }, "Original is the shape the monitor gave it, 4:3 for most games. Uncorrected makes every pixel square, so 320x200 looks wider", roomy ? 76 : 62, roomy ? 96 : 78));
+	quick.add(MenuPopover_Divider(ui, quickW));
 	quickRow(quick, MENU_ICON_FILTER, "Filter", [](UiText& t){ t.set("Pixel edges"); },
-		choice("Sharp", "Smooth", [hs]{ return hs->filterSharp(); }, [hs](bool sharp){ hs->setFilterSharp(sharp); }, "Sharp keeps pixel edges crisp. Smooth blends them"));
+		choice("Sharp", "Smooth", [hs]{ return hs->filterSharp(); }, [hs](bool sharp){ hs->setFilterSharp(sharp); }, "Sharp keeps pixel edges crisp. Smooth blends them", roomy ? 68 : 78, roomy ? 76 : 58));
 	const int cardsH = bodyH - GAME_CARD_H - BODY_GAP;
-	GuiCard& quickCard = ui.card().selectable(false).style(MenuPageCardStyle()).corners(GuiCorners(14.0f)).pad(10, 6).size(276, cardsH);
+	GuiCard& quickCard = ui.card().selectable(false).style(MenuPageCardStyle()).corners(GuiCorners(14.0f)).pad(10, 6).size(quickW + 20, cardsH);
 	quickCard.add(quick, GuiItem().at(LAYOUT_ALIGN::CENTRE, LAYOUT_ALIGN::CENTRE));
 
 	// body, right: controllers, then four tiles. The tiles are short, and the controllers take what they leave.
 	configureCard = &pill("Configure", MENU_ICON_NONE, 76, 26, 13, [this]{ pending = Action::CONTROLLERS; actionPlayer = -1; }, [this]{ hint = "Set up the buttons of each controller"; });
-	GuiLayout& controllersHead = ui.row().size(CONTROLLERS_INNER_W, 28).gap(6).align(LAYOUT_ALIGN::CENTRE)
+	const int innerW = CONTROLLERS_INNER_W + RightExtra();
+	GuiLayout& controllersHead = ui.row().size(innerW, 28).gap(6).align(LAYOUT_ALIGN::CENTRE)
 		.add(ui.make<MenuIcon>(MENU_ICON_PAD, 24, Dark())).add(ui.label("Controllers").fontSize(UI_FONT_HEADING - 4).nudgeY(2)).addSpace().add(*configureCard);
-	GuiLayout& controllersBody = ui.column().size(CONTROLLERS_INNER_W, 0).gap(4).align(LAYOUT_ALIGN::CENTRE).add(controllersHead).add(playersStrip());
+	GuiLayout& controllersBody = ui.column().size(innerW, 0).gap(4).align(LAYOUT_ALIGN::CENTRE).add(controllersHead).add(playersStrip());
 	const int controllersH = cardsH - TILE_H - 8;
-	GuiCard& controllersCard = ui.card().selectable(false).style(MenuPageCardStyle()).corners(GuiCorners(14.0f)).pad(10, 4).size(264, controllersH);
+	GuiCard& controllersCard = ui.card().selectable(false).style(MenuPageCardStyle()).corners(GuiCorners(14.0f)).pad(10, 4).size(RightW(), controllersH);
 	controllersCard.add(controllersBody, GuiItem().at(LAYOUT_ALIGN::CENTRE, LAYOUT_ALIGN::CENTRE));
 
 	keyboardCard = &tile("Keyboard", MENU_ICON_KEYBOARD, Action::KEYBOARD, "Type into DOS with an on-screen keyboard");
 	settingsCard = &tile("Settings", MENU_ICON_GEAR, Action::SETTINGS, "Video, audio, DOS, drives and everything else");
 	statusCard = &tile("Status", MENU_ICON_PULSE, Action::STATUS, "What DOSBox is set to and doing right now");
-	GuiLayout& right = ui.column().size(264, cardsH).gap(8).align(LAYOUT_ALIGN::CENTRE).add(controllersCard)
+	GuiLayout& right = ui.column().size(RightW(), cardsH).gap(8).align(LAYOUT_ALIGN::CENTRE).add(controllersCard)
 		.add(ui.row().gap(TILE_GAP).add(*keyboardCard).add(*settingsCard).add(*statusCard));
 
 	// the Game card: a tile with the game's first letter, its title and one line about it, then Games and Save. At the
@@ -371,7 +384,7 @@ HomeView::HomeView(HomeSettings& s, const char * version) :
 	saveCard = &pill("Save", MENU_ICON_NONE, 108, 28, 14, [this]{ pending = Action::SAVE; actionPlayer = -1; },
 		[this, gs]{ hint = gs->gameName().empty() ? "Save this session as a new game" : "Save this game as it is now"; },
 		[gs](UiText& t){ t.set(gs->gameName().empty() ? "Save as game" : "Save"); }, true);
-	const int cardW = 264 + COLUMN_GAP + 276;
+	const int cardW = RightW() + COLUMN_GAP + quickW + 20;
 	const MenuPalette& pal = MenuPaletteCurrent();
 	GuiShape& tileShape = ui.make<GuiShape>(GAME_TILE, GAME_TILE);
 	tileShape.setCorners(GuiCorners(10.0f));
@@ -390,7 +403,7 @@ HomeView::HomeView(HomeSettings& s, const char * version) :
 	tileBox.add(tileLetter, GuiItem().at(LAYOUT_ALIGN::CENTRE, LAYOUT_ALIGN::CENTRE));
 	GuiLabel& gameTitle = ui.label().fontSize(UI_FONT_HEADING - 2)
 		.bind([gs](UiText& t){ t.set(gs->gameName().empty() ? "Plain DOSBox" : gs->gameTitle().c_str()); });
-	gameTitle.setMaxWidth(GAME_TEXT_W);
+	gameTitle.setMaxWidth(GAME_TEXT_W + MenuExtraW());
 	GuiLabel& gameNote = ui.label().fontSize(12).muted()
 		.bind([gs](UiText& t){
 			if(gs->gameName().empty())
@@ -404,7 +417,7 @@ HomeView::HomeView(HomeSettings& s, const char * version) :
 			else
 				t.format("Runs %s", program.c_str());
 		});
-	gameNote.setMaxWidth(GAME_TEXT_W);
+	gameNote.setMaxWidth(GAME_TEXT_W + MenuExtraW());
 	int namedLast = -1;
 	ui.bind([&tileShape, &tileLetter, &gameTitle, gs, pal, namedLast]() mutable {
 		const int named = gs->gameName().empty() ? 0 : 1;

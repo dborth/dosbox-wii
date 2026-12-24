@@ -42,7 +42,7 @@ static MenuPageFrame buildFrame(UiScope& ui, GuiOverlay& page, const char * titl
 
 		// everything on the page sits on one card; sections inside it are flat tints, not more cards
 		f.content = &ui.column().gap(6).align(LAYOUT_ALIGN::CENTRE);
-		GuiCard& panel = ui.card().selectable(false).style(MenuPageCardStyle()).pad(MENU_PAGE_CARD_PAD, MENU_PAGE_CARD_PAD).size(MENU_PAGE_BODY_W, 0);
+		GuiCard& panel = ui.card().selectable(false).style(MenuPageCardStyle()).pad(MENU_PAGE_CARD_PAD, MENU_PAGE_CARD_PAD).size(MenuPage_BodyW(), 0);
 		panel.add(*f.content);
 		f.body->add(panel);
 	}
@@ -52,7 +52,7 @@ static MenuPageFrame buildFrame(UiScope& ui, GuiOverlay& page, const char * titl
 	f.hint = &ui.label().fontSize(MENU_PAGE_HINT_FONT).textColor(MenuChromeTextMuted());
 	f.hint->bind(hint);
 	// hintWidth is for a 640 wide screen; a wider one has that much more footer
-	f.hint->setMaxWidth(hintWidth + sw - 640); // the hint scrolls when longer; the rest of the footer is for buttons
+	f.hint->setMaxWidth(hintWidth + MenuExtraW()); // the hint scrolls when longer; the rest of the footer is for buttons
 	f.hint->setScroll(SCROLL::HORIZONTAL);
 	f.footerRight = &ui.row().gap(10).align(LAYOUT_ALIGN::CENTRE);
 	GuiLayout& footer = ui.row().size(sw, MENU_BAR_BOTTOM_H).pad(MENU_PAGE_MARGIN, 0).align(LAYOUT_ALIGN::CENTRE)
@@ -74,5 +74,5 @@ MenuPageFrame MenuPage_Build(UiScope& ui, GuiOverlay& page, const char * title, 
 
 MenuPageFrame MenuPage_BuildBars(UiScope& ui, GuiOverlay& page, const char * title, std::function<void(UiText&)> hint)
 {
-	return buildFrame(ui, page, title, hint, false, MENU_PAGE_BODY_W - 236);
+	return buildFrame(ui, page, title, hint, false, MENU_BASE_BODY_W - 236);
 }

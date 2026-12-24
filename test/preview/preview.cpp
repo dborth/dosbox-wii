@@ -59,10 +59,9 @@ static CardGeometry MeasureCard()
 	int w = 0, h = 0;
 	const std::vector<uint8_t>& px = HostPixels(w, h);
 	CardGeometry g = { -1, -1, -1 };
-	// the card is 640 screen wide art, centred on a wider canvas
+	// the card starts at the page margin on any canvas width
 	const float perUnit = (float)w / canvasW;
-	const float left = (canvasW - 640) / 2.0f;
-	const int x = (int)((left + 48.0f) * perUnit);
+	const int x = (int)(48.0f * perUnit);
 	for(int y = (int)(h * 0.19f); y < h; y++)
 	{
 		const uint8_t * p = &px[((size_t)y * w + x) * 4];
@@ -74,7 +73,7 @@ static CardGeometry MeasureCard()
 		}
 	}
 	for(int y = g.top + 4; g.top >= 0 && y < g.bottom && g.railY < 0; y++)
-		for(int xx = (int)((left + 60.8f) * perUnit); xx < (int)((left + 73.6f) * perUnit); xx++)
+		for(int xx = (int)(60.8f * perUnit); xx < (int)(73.6f * perUnit); xx++)
 		{
 			const uint8_t * p = &px[((size_t)y * w + xx) * 4];
 			if(p[0] + p[1] + p[2] < 600)
@@ -290,7 +289,7 @@ int main(int argc, char ** argv)
 		cards.list.setCurrent("sd:/DOSBox/keen4.conf");
 		cards.list.setSaving(mode == 1);
 		Screen s;
-		GuiGameBrowser browser(552, 248, &cards);
+		GuiGameBrowser browser(MenuPage_BodyW(), 248, &cards);
 		browser.setPosition(0, 108);
 		browser.setAlignment(ALIGN_H::CENTRE, ALIGN_V::TOP);
 		browser.setFocus(1);
@@ -579,7 +578,7 @@ int main(int argc, char ** argv)
 		for(int i = 0; i < 12; i++)
 			games.push_back(sceneGame(("g" + std::to_string(i)).c_str(), ("Game " + std::to_string(i)).c_str(), "G.EXE", false, ""));
 		cards.list.setGames(games);
-		GuiGameBrowser browser(552, 248, &cards);
+		GuiGameBrowser browser(MenuPage_BodyW(), 248, &cards);
 		EXPECT(browser.getSelectedOption() == -1);		// nothing is highlighted until the rows have been read
 		browser.triggerUpdate();
 		browser.readRows();

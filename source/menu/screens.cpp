@@ -77,7 +77,11 @@ class ListSurface
 class OptionSurface : public ListSurface
 {
 	public:
-		OptionSurface(OptionList * l) : browser(552, 248, l) {}
+		OptionSurface(OptionList * l) : browser(MenuPage_BodyW(), 248, l)
+		{
+			// the value column moves out a little on a wider screen; the values get the rest
+			browser.setCol2Position(250 + MenuExtraW() / 3);
+		}
 		GuiElement * element() override { return &browser; }
 		int clicked() override { return browser.getClickedOption(); }
 		int selected() override { return browser.getSelectedOption(); }
@@ -91,7 +95,7 @@ class OptionSurface : public ListSurface
 class CardSurface : public ListSurface
 {
 	public:
-		CardSurface(GuiCardSource * s) : browser(552, 248, s) {}
+		CardSurface(GuiCardSource * s) : browser(MenuPage_BodyW(), 248, s) {}
 		GuiElement * element() override { return &browser; }
 		int clicked() override { return browser.getClickedOption(); }
 		int selected() override { return browser.getSelectedOption(); }

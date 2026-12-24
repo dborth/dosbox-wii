@@ -26,8 +26,10 @@
 
 /** Space kept clear at each side of the screen, for TVs that crop the picture. */
 #define MENU_PAGE_MARGIN	44
-/** Width of the body between the margins. */
-#define MENU_PAGE_BODY_W	(640 - 2 * MENU_PAGE_MARGIN)
+/** The canvas width of a 4:3 screen, which the menus are laid out for. A wider screen only adds to it. */
+#define MENU_BASE_W			640
+/** Width of the body between the margins on a 4:3 screen. */
+#define MENU_BASE_BODY_W	(MENU_BASE_W - 2 * MENU_PAGE_MARGIN)
 /** Font size of the page title and of the hint line. */
 #define MENU_PAGE_TITLE_FONT	28
 #define MENU_PAGE_HINT_FONT		16
@@ -51,7 +53,7 @@ struct MenuPageFrame {
  * @param title The page title
  * @param hint Returns the hint line, read every frame
  */
-MenuPageFrame MenuPage_Build(UiScope& ui, GuiOverlay& page, const char * title, std::function<void(UiText&)> hint, int hintWidth = MENU_PAGE_BODY_W - 236);
+MenuPageFrame MenuPage_Build(UiScope& ui, GuiOverlay& page, const char * title, std::function<void(UiText&)> hint, int hintWidth = MENU_BASE_BODY_W - 236);
 
 /**
  * Like MenuPage_Build, but only the header and footer bars: no body and no card, for a page whose content is
@@ -59,9 +61,19 @@ MenuPageFrame MenuPage_Build(UiScope& ui, GuiOverlay& page, const char * title, 
  */
 MenuPageFrame MenuPage_BuildBars(UiScope& ui, GuiOverlay& page, const char * title, std::function<void(UiText&)> hint);
 
+/** How much wider than 4:3 the canvas is, in design pixels: 0 on 4:3, 216 on 16:9. Layouts add (a share of) this. */
+static inline int MenuExtraW()
+{
+	const int w = platform->getVideo()->getScreenWidth();
+	return w > MENU_BASE_W ? w - MENU_BASE_W : 0;
+}
+
+/** Width of the body between the margins. */
+static inline int MenuPage_BodyW() { return MENU_BASE_BODY_W + MenuExtraW(); }
+
 /** Width of the content inside the page card. */
-#define MENU_PAGE_CONTENT_W	(MENU_PAGE_BODY_W - 2 * MENU_PAGE_CARD_PAD)
 #define MENU_PAGE_CARD_PAD	8
+static inline int MenuPage_ContentW() { return MenuPage_BodyW() - 2 * MENU_PAGE_CARD_PAD; }
 
 /** A flat tinted section for the page card (a player, a group of buttons): `w` wide, as tall as its content. */
 GuiCard& MenuPage_Section(UiScope& ui, int w);

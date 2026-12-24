@@ -13,7 +13,7 @@
 #include "libgui/Gui.h"
 
 /** The space the menu's popovers keep clear: the header and footer bars and the page margin. */
-GuiPopover::Insets MenuPopover_Insets(const GuiPopover::Anchor& anchor = GuiPopover::Anchor());
+GuiPopover::Insets MenuPopover_Insets();
 
 /** One row of a popover list: the name on the left, a dot on the right when `marked` (the one in use). The caller adds onClick / onFocus. */
 GuiCard& MenuPopover_Row(UiScope& ui, int width, int height, const std::string& title, bool marked, bool dotSlot = true);
