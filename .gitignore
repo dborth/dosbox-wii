@@ -10,3 +10,10 @@ build_wiiu
 wiiu-autoboot/dosbox-wiiu.rpx
 wiiu-autoboot/tools/wuhbtool
 wiiu-autoboot/*.wuhb
+# host tests (test/)
+/test/preview/preview
+/test/preview/preview-san
+/test/preview/gen*/
+/test/preview/out*/
+/test/preview/diff/
+/test/model/*_test

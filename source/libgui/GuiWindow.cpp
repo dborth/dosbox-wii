@@ -467,9 +467,11 @@ void GuiWindow::update(InputController * controller)
 		_elements.at(i)->update(controller);
 	}
 
-	this->toggleFocus(controller);
+	// with no controller this is only a pass over the elements (the host tests lay a screen out this way)
+	if(controller)
+		this->toggleFocus(controller);
 
-	if(focus) // only send actions to this window if it's in focus
+	if(controller && focus) // only send actions to this window if it's in focus
 	{
 		// pad/joystick navigation
 		if(controller->right())
