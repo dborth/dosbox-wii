@@ -97,6 +97,14 @@ int main()
 	// partly overlapping neighbours (a popover over a card): nothing wholly beyond, vertical falls back to the loose test
 	{ Grid g; add(g, "x", 0, 0, 100, 50); add(g, "y", 20, 40, 100, 50); expect(g, "x", NAV_DIR::DOWN, "y"); }
 
+	// a menu page (a button at the top right, three tiles, a pair below, one at the bottom): sideways visits everything
+	// in reading order and wraps round, both ways
+	{ Grid g; add(g, "close", 480, 30, 110, 36); add(g, "t1", 70, 140, 160, 108); add(g, "t2", 240, 140, 160, 108); add(g, "t3", 410, 140, 160, 108);
+	  add(g, "p1", 140, 280, 160, 40); add(g, "p2", 324, 282, 180, 36); add(g, "bottom", 250, 405, 140, 36);
+	  const int count = (int)g.names.size();
+	  for(int i = 0; i < count; i++)
+	  { expect(g, g.names[(size_t)i].c_str(), NAV_DIR::RIGHT, g.names[(size_t)((i + 1) % count)].c_str());
+	    expect(g, g.names[(size_t)i].c_str(), NAV_DIR::LEFT, g.names[(size_t)((i + count - 1) % count)].c_str()); } }
 	printf("%d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;
 }
