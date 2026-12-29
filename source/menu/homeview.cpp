@@ -4,6 +4,7 @@
  * homeview.cpp
  ***************************************************************************/
 #include "homeview.h"
+#include "batteryglyph.h"
 #include "controlsui.h"
 #include "controlsmodel.h"
 #include "menu.h"
@@ -146,13 +147,6 @@ void HomeView::quickRow(GuiLayout& column, int icon, const char * labelText, std
 		.add(ui.make<MenuIcon>(icon, 24, Dark())).add(text).addSpace().add(control));
 }
 
-// A battery: a 1px casing, four bars inside it and the terminal, on whole pixels
-struct BatteryShapes {
-	GuiShape * body = nullptr;
-	GuiShape * nub = nullptr;
-	GuiShape * seg[4] = { nullptr, nullptr, nullptr, nullptr };
-};
-
 // How many of the four bars a charge in percent lights; -1 for no battery to show
 static int BatterySegments(int percent)
 {
@@ -168,7 +162,7 @@ GuiLayout& HomeView::playersStrip()
 	const int innerW = CONTROLLERS_INNER_W + RightExtra();
 	const int slotW = PLAYER_SLOT_W + RightExtra() / 8;
 	struct Slot {
-		GuiImage * icon = nullptr; GuiShape * ring = nullptr; BatteryShapes battery;
+		GuiImage * icon = nullptr; GuiShape * ring = nullptr; BatteryGlyph * battery = nullptr;
 		GuiLabel * label = nullptr; GuiCard * card = nullptr; int key = -1;
 	};
 	const PadType kinds[] = { PadType::WIIMOTE, PadType::WIIMOTE_NUNCHUK, PadType::CLASSIC, PadType::WIIU_PRO, PadType::GAMECUBE, PadType::GAMEPAD };
@@ -177,37 +171,16 @@ GuiLayout& HomeView::playersStrip()
 		images[(int)kinds[k]] = &ui.own<GuiImageData>(Controls_PadIcon(kinds[k]));
 
 	const MenuPalette& pal = MenuPaletteCurrent();
-	auto makeBattery = [this](BatteryShapes& b) -> GuiLayout& {
-		b.body = &ui.make<GuiShape>(23, 9);
-		b.nub = &ui.make<GuiShape>(2, 3);
-		GuiLayout& bars = ui.row().size(23, 9).pad(2, 2).gap(1);
-		for(int k = 0; k < 4; k++)
-		{
-			b.seg[k] = &ui.make<GuiShape>(4, 5);
-			bars.add(*b.seg[k]);
-		}
-		GuiLayout& battery = ui.overlay().size(25, 9);
-		battery.add(*b.body, GuiItem().at(LAYOUT_ALIGN::START, LAYOUT_ALIGN::CENTRE));
-		battery.add(bars, GuiItem().at(LAYOUT_ALIGN::START, LAYOUT_ALIGN::CENTRE));
-		battery.add(*b.nub, GuiItem().at(LAYOUT_ALIGN::END, LAYOUT_ALIGN::CENTRE));
-		return battery;
+	// the glyph sits in a box of its size, which keeps its room in the layout while there is no battery to show
+	auto batteryBox = [this](BatteryGlyph& b) -> GuiLayout& {
+		GuiLayout& box = ui.overlay().size(BatteryGlyph::BODY_W + BatteryGlyph::NUB_W, BatteryGlyph::BODY_H);
+		box.add(b, GuiItem().at(LAYOUT_ALIGN::CENTRE, LAYOUT_ALIGN::CENTRE));
+		return box;
 	};
-	auto showBattery = [pal](BatteryShapes& b, int segs) {
-		const bool shown = segs >= 0;
-		const PixelColor tint = segs <= 1 ? pal.mark : pal.text;
-		b.body->setVisible(shown);
-		b.nub->setVisible(shown);
-		if(shown)
-		{
-			b.body->setPaint(GuiPaint().stroke(1.0f, tint));
-			b.nub->setPaint(GuiPaint().color(tint));
-		}
-		for(int k = 0; k < 4; k++)
-		{
-			b.seg[k]->setVisible(shown && k < segs);
-			if(shown && k < segs)
-				b.seg[k]->setPaint(GuiPaint().color(tint));
-		}
+	auto showBattery = [pal](BatteryGlyph& b, int segs) {
+		b.setVisible(segs >= 0);
+		if(segs >= 0)
+			b.set(segs, segs <= 1 ? pal.mark : pal.text);
 	};
 
 	// each player: the device, its battery and P1..P4, in a slot tall enough for the tallest device (the Wiimote's 40)
@@ -228,9 +201,9 @@ GuiLayout& HomeView::playersStrip()
 		iconBox.add(*s.icon, GuiItem().at(LAYOUT_ALIGN::CENTRE, LAYOUT_ALIGN::CENTRE));
 		iconBox.add(*s.ring, GuiItem().at(LAYOUT_ALIGN::CENTRE, LAYOUT_ALIGN::CENTRE));
 
-		GuiLayout& battery = makeBattery(s.battery);
+		s.battery = &ui.make<BatteryGlyph>();
 		s.label = &ui.label(GuiFormat("P%d", i + 1).c_str()).fontSize(13);
-		GuiLayout& col = ui.column().gap(3).align(LAYOUT_ALIGN::CENTRE).size(slotW, PLAYER_SLOT_H).pad(0, PLAYER_SLOT_PAD).add(iconBox).add(battery).add(*s.label);
+		GuiLayout& col = ui.column().gap(3).align(LAYOUT_ALIGN::CENTRE).size(slotW, PLAYER_SLOT_H).pad(0, PLAYER_SLOT_PAD).add(iconBox).add(batteryBox(*s.battery)).add(*s.label);
 		s.card->add(col, GuiItem().at(LAYOUT_ALIGN::CENTRE, LAYOUT_ALIGN::CENTRE));
 		players.add(*s.card);
 		playerCards[i] = s.card;
@@ -249,7 +222,7 @@ GuiLayout& HomeView::playersStrip()
 				s.icon->setImage(images[(int)p.type]);
 			s.label->setAlpha(present ? 255 : 110);
 			s.card->disabled(!present);
-			showBattery(s.battery, segs);
+			showBattery(*s.battery, segs);
 		});
 	}
 
@@ -260,14 +233,13 @@ GuiLayout& HomeView::playersStrip()
 	const bool hasPad = Controls().devices().gamepadPresent;
 	GuiLayout& devices = ui.row().size(innerW, hasPad ? DEVICE_ROW_H_CHARGE : DEVICE_ROW_H).gap(18).align(LAYOUT_ALIGN::CENTRE).justifyContent(LAYOUT_JUSTIFY::CENTRE);
 	GuiImage * padImage = nullptr;
-	BatteryShapes * padBattery = nullptr;
+	BatteryGlyph * padBattery = nullptr;
 	if(hasPad)
 	{
 		GuiImageData& padData = ui.own<GuiImageData>(icon_gamepad_png);
 		padImage = &ui.make<GuiImage>(&padData);
-		padBattery = &ui.own<BatteryShapes>();
-		GuiLayout& padCharge = makeBattery(*padBattery);
-		devices.add(ui.column().gap(3).align(LAYOUT_ALIGN::CENTRE).add(*padImage).add(padCharge));
+		padBattery = &ui.make<BatteryGlyph>();
+		devices.add(ui.column().gap(3).align(LAYOUT_ALIGN::CENTRE).add(*padImage).add(batteryBox(*padBattery)));
 	}
 	GuiImageData& kbdData = ui.own<GuiImageData>(icon_keyboard_png);
 	GuiImageData& mouseData = ui.own<GuiImageData>(icon_mouse_png);
