@@ -19,7 +19,7 @@ export	FREETYPE_LIBS		:=	`$(DEVKITPRO)/portlibs/ppc/bin/powerpc-eabi-pkg-config 
 #---------------------------------------------------------------------------------
 TARGET		:=	dosbox-wii
 TARGETDIR	:=	executables
-BUILD		:=	build_wii
+BUILD		:=	build/wii
 SOURCES		:=	source source/menu source/libgui source/widgets source/drivers source/drivers/ogc \
 				source/drivers/ogc/wii \
 				source/dosbox source/dosbox/cpu \
@@ -59,7 +59,7 @@ LIBDIRS	:= $(PORTLIBS)
 # no real need to edit anything past this point unless you need to add additional
 # rules for different file extensions
 #---------------------------------------------------------------------------------
-ifneq ($(BUILD),$(notdir $(CURDIR)))
+ifeq ($(filter %/$(BUILD),$(CURDIR)),)
 #---------------------------------------------------------------------------------
 
 export OUTPUT	:=	$(CURDIR)/$(TARGETDIR)/$(TARGET)
@@ -114,7 +114,7 @@ export OUTPUT	:=	$(CURDIR)/$(TARGETDIR)/$(TARGET)
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@
 	@[ -d $(TARGETDIR) ] || mkdir -p $(TARGETDIR)
-	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile.wii
+	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/make/wii.mk
 
 #---------------------------------------------------------------------------------
 clean:

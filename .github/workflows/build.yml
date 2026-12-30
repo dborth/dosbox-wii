@@ -48,12 +48,12 @@ jobs:
     - name: Build Wii
       if: ${{ matrix.image == 'Wii' }}
       run: |
-        make -f Makefile.wii -j3
+        make wii -j3
 
     - name: Build Wii U
       if: ${{ matrix.image == 'WiiU' }}
       run: |
-        make -f Makefile.wiiu -j3
+        make wiiu -j3
 
     - name: Copy Wii artifacts
       if: ${{ matrix.image == 'Wii' }}
@@ -61,7 +61,7 @@ jobs:
         mkdir -p dist/DOSBox-Wii/apps/dosbox-wii
         mkdir -p dist/DOSBox-Wii/DOSBox
         touch dist/DOSBox-Wii/DOSBox/dosboxdir
-        cp hbc/* dist/DOSBox-Wii/apps/dosbox-wii/
+        cp data/hbc/* dist/DOSBox-Wii/apps/dosbox-wii/
         cp executables/dosbox-wii.dol dist/DOSBox-Wii/apps/dosbox-wii/boot.dol
 
     - name: Upload Wii artifacts
@@ -86,16 +86,16 @@ jobs:
         path: |
           dist/DOSBox-WiiU/
 
-    # The autoboot kit: the template (wiiu-autoboot/) with the app's .rpx and wuhbtool added. Linux's wuhbtool
-    # comes from the build image; copies for Windows and macOS are committed in wiiu-autoboot/tools if present.
+    # The autoboot kit: the template (tools/wiiu-autoboot/) with the app's .rpx and wuhbtool added. Linux's wuhbtool
+    # comes from the build image; copies for Windows and macOS are committed in tools/wiiu-autoboot/tools if present.
     - name: Make Wii U autoboot kit
       if: ${{ matrix.image == 'WiiU' }}
       run: |
         kit=dist/DOSBox-WiiU-Autoboot/DOSBox-WiiU-Autoboot-Kit
         mkdir -p $kit
-        cp -r wiiu-autoboot/. $kit/
+        cp -r tools/wiiu-autoboot/. $kit/
         cp executables/dosbox-wiiu.rpx $kit/
-        mkdir -p $kit/meta && cp meta/icon.png meta/tv_splash.png meta/drc_splash.png $kit/meta/
+        mkdir -p $kit/meta && cp data/meta/icon.png data/meta/tv_splash.png data/meta/drc_splash.png $kit/meta/
         cp $DEVKITPRO/tools/bin/wuhbtool $kit/tools/wuhbtool
         # the kit must build as it is shipped
         (cd $kit && sh build.sh) && rm $kit/MyDOSGame.wuhb

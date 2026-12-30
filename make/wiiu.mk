@@ -26,8 +26,8 @@ export TOPDIR
 #---------------------------------------------------------------------------------
 TARGET		:=	dosbox-wiiu
 TARGETDIR	:=	executables
-BUILD		:=	build_wiiu
-META		:=	meta
+BUILD		:=	build/wiiu
+META		:=	data/meta
 SOURCES		:=	source source/menu source/libgui source/widgets source/drivers source/drivers/wut \
 				source/drivers/wut/shaders \
 				source/dosbox source/dosbox/cpu \
@@ -71,7 +71,7 @@ LIBDIRS	:= $(PORTLIBS) $(WUT_ROOT) $(WUT_ROOT)/usr
 # no real need to edit anything past this point unless you need to add additional
 # rules for different file extensions
 #---------------------------------------------------------------------------------
-ifneq ($(BUILD),$(notdir $(CURDIR)))
+ifeq ($(filter %/$(BUILD),$(CURDIR)),)
 #---------------------------------------------------------------------------------
 
 export OUTPUT	:=	$(CURDIR)/$(TARGETDIR)/$(TARGET)
@@ -123,7 +123,7 @@ export LIBPATHS	:=	$(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@
 	@[ -d $(TARGETDIR) ] || mkdir -p $(TARGETDIR)
-	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile.wiiu
+	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/make/wiiu.mk
 
 #---------------------------------------------------------------------------------
 clean:
@@ -144,9 +144,9 @@ $(OUTPUT).wuhb: $(OUTPUT).rpx
 		--name="DOSBox Wii U" \
 		--short-name="DOSBox Wii U" \
 		--author="dborth" \
-		--icon=$(TOPDIR)/meta/icon.png \
-		--tv-image=$(TOPDIR)/meta/tv_splash.png \
-		--drc-image=$(TOPDIR)/meta/drc_splash.png
+		--icon=$(TOPDIR)/data/meta/icon.png \
+		--tv-image=$(TOPDIR)/data/meta/tv_splash.png \
+		--drc-image=$(TOPDIR)/data/meta/drc_splash.png
 
 $(OUTPUT).rpx: $(OUTPUT).elf
 $(OUTPUT).elf: $(OFILES)

@@ -7,19 +7,19 @@ run: wii-run wiiu-run
 clean: wii-clean wiiu-clean
 
 wii:
-	$(MAKE) -f Makefile.wii
+	$(MAKE) -f make/wii.mk
 
 wii-clean:
-	$(MAKE) -f Makefile.wii clean
+	$(MAKE) -f make/wii.mk clean
 
 wii-run: wii
-	$(MAKE) -f Makefile.wii run
+	$(MAKE) -f make/wii.mk run
 
 wiiu:
-	$(MAKE) -f Makefile.wiiu
+	$(MAKE) -f make/wiiu.mk
 
 wiiu-clean:
-	$(MAKE) -f Makefile.wiiu clean
+	$(MAKE) -f make/wiiu.mk clean
 
 wiiu-run: wiiu
-	$(MAKE) -f Makefile.wiiu run
+	$(MAKE) -f make/wiiu.mk run

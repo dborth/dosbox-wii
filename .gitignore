@@ -1,15 +1,14 @@
-build_wii
+/build/
 executables
 .project
 .settings/
 .cproject
-build_wiiu
 /test/ui/controls_ui_test
 /test/ui/stubs/
 # the Wii U autoboot kit: CI adds these
-wiiu-autoboot/dosbox-wiiu.rpx
-wiiu-autoboot/tools/wuhbtool
-wiiu-autoboot/*.wuhb
+tools/wiiu-autoboot/dosbox-wiiu.rpx
+tools/wiiu-autoboot/tools/wuhbtool
+tools/wiiu-autoboot/*.wuhb
 # host tests (test/)
 /test/preview/preview
 /test/preview/preview-san

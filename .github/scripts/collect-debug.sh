@@ -11,9 +11,9 @@ PLATFORM="${1:?usage: collect-debug.sh <Wii|GameCube|WiiU> [output-dir]}"
 OUT="${2:-debug}"
 
 case "$PLATFORM" in
-  Wii)      SUFFIX=wii;  BUILD=build_wii  ;;
-  GameCube) SUFFIX=gc;   BUILD=build_gc   ;;
-  WiiU)     SUFFIX=wiiu; BUILD=build_wiiu ;;
+  Wii)      SUFFIX=wii;  BUILD=build/wii  ;;
+  GameCube) SUFFIX=gc;   BUILD=build/gc   ;;
+  WiiU)     SUFFIX=wiiu; BUILD=build/wiiu ;;
   *) echo "unknown platform: $PLATFORM" >&2; exit 1 ;;
 esac
 

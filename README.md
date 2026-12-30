@@ -1236,8 +1236,8 @@ DOSBox Wii builds for Wii and Wii U from this one repository, with devkitPro, `l
 ```sh
 git clone https://github.com/dborth/dosbox-wii.git
 cd dosbox-wii
-make -f Makefile.wii -j3     # Wii    -> executables/dosbox-wii.dol
-make -f Makefile.wiiu -j3    # Wii U  -> executables/dosbox-wiiu.wuhb
+make wii -j3     # Wii    -> executables/dosbox-wii.dol
+make wiiu -j3    # Wii U  -> executables/dosbox-wiiu.wuhb
 ```
 
 This repository's [`.github/workflows/build.yml`](.github/workflows/build.yml) is a working reference for the full build. The DOSBox core is unmodified r4301 apart from the files listed in [`docs/PORTING`](docs/PORTING).
