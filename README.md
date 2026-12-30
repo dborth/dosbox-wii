@@ -1,4 +1,9 @@
-# DOSBox Wii / Wii U
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="data/meta/logo-dark.svg">
+    <img src="data/meta/logo.svg" alt="DOSBox Wii / Wii U" width="436">
+  </picture>
+</h1>
 
 [github.com/dborth/dosbox-wii](https://github.com/dborth/dosbox-wii) — GPL licensed
 
