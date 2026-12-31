@@ -47,7 +47,7 @@ LDFLAGS		=	-g $(MACHDEP) -Wl,-Map,$(notdir $@).map
 # any extra libraries we wish to link with
 #---------------------------------------------------------------------------------
 LIBS	:=	-ldi -liso9660 -lfat -lwiiuse -lbte -logc -lwiikeyboard \
-			-lpng -lsmb2 -lbz2 -lz $(FREETYPE_LIBS)
+			-lpng -lsmb2 -lz $(FREETYPE_LIBS)
 
 #---------------------------------------------------------------------------------
 # list of directories containing libraries, this must be the top level containing
