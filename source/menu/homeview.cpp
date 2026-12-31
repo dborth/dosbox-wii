@@ -194,7 +194,7 @@ GuiLayout& HomeView::playersStrip()
 			.onFocus([this, h]{ hint = h; });
 
 		s.icon = &ui.make<GuiImage>();
-		s.ring = &ui.make<GuiShape>(10, 14);
+		s.ring = &ui.make<GuiShape>(12, 12);
 		s.ring->setShape(SHAPE::ELLIPSE);
 		s.ring->setPaint(GuiPaint().stroke(1.5f, pal.outlineStrong));
 		GuiLayout& iconBox = ui.overlay().size(slotW, 40);
